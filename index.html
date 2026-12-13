@@ -21,6 +21,7 @@
     <p id="gateMsg">メモの保存先を選んでください。</p>
     <button id="regrantBtn" class="primary" hidden>フォルダへのアクセスを許可</button>
     <button id="localBtn" class="primary" hidden>このPCのフォルダを使う（高速）</button>
+    <p id="localHint" class="hint" hidden>フォルダを選ぶときは、<b>Dropbox/Apps/Memu-mshun</b> を選んでください。</p>
     <button id="loginBtn">Dropbox に接続</button>
     <p id="gateErr" class="err"></p>
     <p class="muted">「このPCのフォルダ」は、Dropbox を入れているPCで Dropbox 内のメモフォルダを直接読み書きします。<br>「Dropbox に接続」は、スマホなどフォルダがない端末用です。どちらもメモが他のサーバーに送られることはありません。</p>
@@ -54,15 +55,26 @@
     <header>
       <button id="menuBtn" title="一覧">☰</button>
       <input id="title" spellcheck="false" placeholder="ファイル名" disabled>
+      <span id="tasksHead">タスク</span>
       <span id="status" class="muted"></span>
       <button id="modeBtn"></button>
       <button id="delBtn" title="削除" disabled>削除</button>
+      <button id="tasksBtn" title="タスクの一覧" aria-pressed="false">タスク</button>
+      <button id="outlinerBtn" title="アウトライナーを開く">アウトライナー</button>
     </header>
     <div id="panes" hidden>
       <textarea id="ed" spellcheck="false"></textarea>
       <article id="pv" class="md"></article>
     </div>
     <div id="empty">メモを選択するか、「＋ 新規」で作成してください</div>
+    <section id="tasks">
+      <input id="taskNew" placeholder="タスクを追加（Enter）" autocomplete="off" spellcheck="false">
+      <ul id="taskList" class="tasklist"></ul>
+      <p id="taskEmpty" class="muted">未完了のタスクはありません。</p>
+      <div id="doneHead" hidden><button id="doneToggle"></button><button id="doneClear">完了したタスクを消す</button></div>
+      <ul id="doneList" class="tasklist" hidden></ul>
+      <p class="muted tasks-note">タスクはメモと同じフォルダの tasks.md に保存されます（Android のウィジェットにも出ます）。Alt+↑↓ で並べ替え。</p>
+    </section>
   </main>
 </div>
 

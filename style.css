@@ -29,6 +29,7 @@ input:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--acc
 .gate-card { width: 100%; max-width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
 .gate-card h1 { margin: 0 0 8px; font-size: 22px; }
 .gate-card input, .gate-card button { width: 100%; margin-top: 8px; padding: 9px 12px; }
+.gate-card .hint { margin: 6px 0 4px; font-size: 13px; }
 .code { font: 600 30px/1.4 ui-monospace, Consolas, monospace; letter-spacing: 3px; text-align: center; padding: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
 
 /* レイアウト */
@@ -69,6 +70,27 @@ header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border
 #pv { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 26px 60px; }
 .mode-edit #pv, .mode-preview #ed { display: none; }
 .mode-preview #pv > * { max-width: 760px; margin-left: auto; margin-right: auto; }
+
+/* タスク（body.tasks のときだけ、メモの代わりに出す） */
+#tasksHead { display: none; flex: 1; font-weight: 600; padding: 6px 10px; }
+#tasks { display: none; flex: 1; min-height: 0; overflow-y: auto; padding: 18px max(22px, calc(50% - 380px)) 40vh; }
+body.tasks #tasks, body.tasks #tasksHead { display: block; }
+body.tasks #panes, body.tasks #empty, body.tasks #title, body.tasks #status, body.tasks #modeBtn, body.tasks #delBtn { display: none !important; }
+#tasksBtn[aria-pressed="true"] { background: var(--sel); border-color: var(--accent); }
+#taskNew { width: 100%; padding: 9px 12px; }
+.tasklist { list-style: none; margin: 10px 0 0; padding: 0; }
+.tasklist li { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); }
+.tasklist input[type=checkbox] { width: 17px; height: 17px; margin: 0 4px; flex: none; accent-color: var(--accent); cursor: pointer; }
+.tasklist .tx { flex: 1; border-color: transparent; background: transparent; padding: 7px 6px; }
+.tasklist .tx:hover, .tasklist .tx:focus { border-color: var(--line); background: var(--bg); }
+.tasklist .del { border-color: transparent; color: var(--muted); padding: 2px 8px; visibility: hidden; }
+.tasklist li:hover .del, .tasklist li:focus-within .del { visibility: visible; }
+@media (hover: none) { .tasklist .del { visibility: visible; } }
+.tasklist li.done .tx { text-decoration: line-through; color: var(--muted); }
+#taskEmpty { margin: 14px 6px 0; }
+#doneHead { display: flex; gap: 8px; margin-top: 22px; }
+#doneHead button { font-size: 13px; color: var(--muted); }
+.tasks-note { margin-top: 28px; }
 
 /* Markdown 表示 */
 .md { overflow-wrap: anywhere; }
