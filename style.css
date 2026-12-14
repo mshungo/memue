@@ -76,7 +76,12 @@ header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border
 #tasks { display: none; flex: 1; min-height: 0; overflow-y: auto; padding: 18px max(22px, calc(50% - 380px)) 40vh; }
 body.tasks #tasks, body.tasks #tasksHead { display: block; }
 body.tasks #panes, body.tasks #empty, body.tasks #title, body.tasks #status, body.tasks #modeBtn, body.tasks #delBtn { display: none !important; }
-#tasksBtn[aria-pressed="true"] { background: var(--sel); border-color: var(--accent); }
+/* メモ・タスク・アウトライナーの切り替え（outliner.html にも同じ並びがある） */
+#views { display: flex; flex: none; }
+#views button { border-radius: 0; margin-left: -1px; }
+#views button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+#views button:last-child { border-radius: 0 6px 6px 0; }
+#views button[aria-pressed="true"] { background: var(--sel); border-color: var(--accent); position: relative; z-index: 1; font-weight: 600; }
 #boards { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 #boards .board[aria-pressed="true"] { background: var(--sel); border-color: var(--accent); font-weight: 600; }
 #boards .add { color: var(--muted); }
@@ -144,13 +149,14 @@ dialog h2 { margin: 0; font-size: 18px; } dialog h3 { font-size: 13px; color: va
   #title { flex-basis: 50%; }
   #ed { font-size: 16px; } #pv { padding: 14px 16px 60px; }
   #status { min-width: 0; }
+  #views { order: 10; flex-basis: 100%; } /* 狭い画面では切り替えを2行目に置く（1行目の幅が変わっても動かない） */
+  #views button { flex: 1; padding: 5px 6px; }
 }
 /* iPhone 表示（iPhone.md だけを書く）。見出しは1行に固定し、保存の表示が変わっても編集欄が動かないようにする */
 #backBtn { display: none; }
-body.phone header { flex-wrap: nowrap; }
 body.phone #title { flex: 1 1 0; min-width: 0; }
 body.phone #status { flex: none; width: 7.5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-body.phone #modeBtn, body.phone #delBtn, body.phone #outlinerBtn, body.phone #newBtn { display: none; }
+body.phone #modeBtn, body.phone #delBtn, body.phone #newBtn { display: none; }
 body.phone.ro #backBtn { display: block; }
 body.phone.ro #status { display: none; }
 body.phone.tasks #backBtn { display: none; }

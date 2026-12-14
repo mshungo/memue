@@ -18,6 +18,13 @@ body.ins #mode{color:#d97706}
 #crumb span:hover{color:var(--fg)}
 #top button,#top a,#q{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:1px 8px}
 #top a{text-decoration:none}
+/* メモ・タスク・アウトライナーの切り替え（Memue の見出しと同じ並び） */
+#views{display:flex;flex:none;font-size:13px}
+#views a,#views span{border:1px solid var(--line);background:var(--panel);color:var(--fg);padding:2px 10px;margin-left:-1px;border-radius:0}
+#views>:first-child{border-radius:4px 0 0 4px;margin-left:0}
+#views>:last-child{border-radius:0 4px 4px 0}
+#views span{border-color:var(--acc);color:var(--acc);font-weight:700;position:relative}
+@media(max-width:600px){#top{flex-wrap:wrap}#views{flex-basis:100%;order:-1}#views>*{flex:1;text-align:center}}
 #top button{cursor:pointer}
 #q{width:150px;color:var(--fg);outline:none}
 #q:focus{border-color:var(--acc)}
@@ -51,7 +58,7 @@ body.ins .row.cur{background:none}
 </head>
 <body>
 <div id="top">
-  <a id="home" href="index.html" title="Memue に戻る">Memue</a>
+  <nav id="views" aria-label="表示の切り替え"><a href="index.html" title="Memue のメモに戻る">メモ</a><a href="index.html#tasks" title="Memue のタスクに戻る">タスク</a><span aria-current="page">アウトライナー</span></nav>
   <span id="mode">NORMAL</span>
   <span id="crumb"></span>
   <input id="q" placeholder="検索 ( / )" spellcheck="false">
@@ -562,6 +569,8 @@ zoom=ids.get(lsGet(ZKEY))||root;
 render();
 setCur(fc(zoom));
 fileInit();
+// Memue へ戻るときは保存してから。履歴は積まない（戻るボタンで行き来がループしないように）
+for(const a of document.querySelectorAll('#views a'))a.addEventListener('click',e=>{e.preventDefault();save();location.replace(a.href)});
 })();
 </script>
 </body>

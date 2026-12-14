@@ -303,9 +303,12 @@ $('logoutBtn').onclick = async () => {
 };
 
 async function startApp() {
+  const wantTasks = location.hash === '#tasks'; // アウトライナーの「タスク」から来た
+  if (wantTasks) history.replaceState(null, '', location.pathname + location.search);
   setupPhoneBtn();
-  if (phone) return startPhone();
+  if (phone) return startPhone(wantTasks);
   $('app').hidden = false;
+  if (wantTasks) showTasks(true);
   setMode(lsGet('memue.mode') || (innerWidth <= 760 ? 'preview' : 'edit'));
   $('sort').value = sortKey;
   const h = decodeURIComponent(location.hash.slice(1));
@@ -538,11 +541,12 @@ function writeDraft() {
 const stamp = () => { const d = new Date(), p = (x) => String(x).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; };
 const notFound = (e) => e.status === 409 || e.name === 'NotFoundError' || /not_found|見つかりません/.test(e.summary || e.message || '');
 
-async function startPhone() {
+async function startPhone(wantTasks) {
   document.body.classList.add('phone');
   $('app').hidden = false;
   pd = readDraft() || { text: '', base: null, dirty: false, bom: false, crlf: false };
   openPhone(); // 通信を待たずに、端末にある内容をすぐ出す
+  if (wantTasks) showTasks(true);
   try { files = JSON.parse(lsGet('memue.files') || '[]'); } catch { files = []; }
   for (const [k, v] of await idb.all('texts')) texts.set(k, v);
   renderList();
@@ -775,6 +779,7 @@ function showTasks(on, b) {
   if (on === tasksOpen()) { if (on && b) renderTasks(); return; }
   document.body.classList.toggle('tasks', on);
   $('tasksBtn').setAttribute('aria-pressed', String(on));
+  $('memoBtn').setAttribute('aria-pressed', String(!on));
   if (on) { renderTasks(); document.body.classList.remove('menu'); if (matchMedia('(pointer: fine)').matches) $('taskNew').focus(); }
   else if (cur && !isPreview()) editor.focus();
 }
@@ -880,13 +885,17 @@ $('boardDel').onclick = () => {
   if (!confirm('ボード「' + name + '」を削除しますか？' + (n ? '\n中のタスク ' + n + ' 件（完了を含む）も消えます。' : ''))) return;
   change({ k: 'delBoard', name }); setBoard(T.boards[0]); renderTasks();
 };
-$('tasksBtn').onclick = () => showTasks(!tasksOpen());
+$('tasksBtn').onclick = () => showTasks(true);
+$('memoBtn').onclick = () => { showTasks(false); if (phone && !cur) openPhone(); };
 
 // ---------- アウトライナー（別ページ。データはそのページがブラウザ内に保存） ----------
+// 移る前に、メモ・タスク・iPhone.md の書きかけを送っておく。履歴は積まない（戻るボタンで行き来がループしないように）
 $('outlinerBtn').onclick = async () => {
   if (!(await flush())) return;
   if (cur) cur.dirty = false; // 破棄を選んだ場合に、離れるときの確認を二重に出さない
-  location.href = 'outliner.html';
+  if (ops.length) await saveTasks();
+  if (phone) { writeDraft(); await phonePush(); }
+  location.replace('outliner.html');
 };
 
 if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});
