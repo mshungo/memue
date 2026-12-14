@@ -153,6 +153,10 @@ const dropboxBackend = {
     return { name: r.metadata.name, rev: r.metadata.rev };
   },
   remove: (name) => rpc('files/delete_v2', { path: pathOf(name) }),
+  async stat(name) { // 1ファイルだけの版を調べる（無ければ null）。一覧を全部取るより軽い
+    try { const m = await rpc('files/get_metadata', { path: pathOf(name) }); return m['.tag'] === 'file' ? { name: m.name, rev: m.rev, mtime: Date.parse(m.client_modified || m.server_modified) } : null; }
+    catch (e) { if (e.status === 409) return null; throw e; }
+  },
   async disconnect() { try { await rpc('auth/token/revoke', null); } catch {} auth = null; saveAuth(); },
 };
 
@@ -189,6 +193,7 @@ function localBackend(dir) {
       return { name: to, rev: revOf(await fileOf(to)) };
     },
     remove: (name) => dir.removeEntry(name),
+    async stat(name) { const f = await fileOf(name); return f ? { name, rev: revOf(f), mtime: f.lastModified } : null; },
     async disconnect() { await idb.del('kv', 'dir'); },
     // フォルダがまだ実在するか（移動・削除されると、覚えているハンドルは使えなくなる）
     async exists() { try { for await (const _ of dir.keys()) break; return true; } catch { return false; } },
@@ -222,6 +227,7 @@ const editor = {
 };
 $('ed').oninput = () => {
   if (!cur) return;
+  if (cur.phone) return phoneInput();
   cur.dirty = true; setStatus('未保存');
   clearTimeout(saveTimer); saveTimer = setTimeout(save, backend.kind === 'local' ? 600 : 1500);
 };
@@ -297,6 +303,8 @@ $('logoutBtn').onclick = async () => {
 };
 
 async function startApp() {
+  setupPhoneBtn();
+  if (phone) return startPhone();
   $('app').hidden = false;
   setMode(lsGet('memue.mode') || (innerWidth <= 760 ? 'preview' : 'edit'));
   $('sort').value = sortKey;
@@ -320,7 +328,7 @@ async function loadFiles() {
   for (const n of [...texts.keys()]) if (!files.some((f) => f.name === n)) dropText(n);
   saveFilesCache(); renderList(); indexTexts();
   // 開いているメモが他で更新されていたら、未編集の場合に限り読み直す
-  if (cur && !cur.dirty && !saving) {
+  if (cur && !cur.dirty && !saving && !cur.phone) {
     const f = files.find((x) => x.name === cur.name);
     if (f && f.rev !== cur.rev) { const n = cur.name; cur = null; openFile(n, true); }
   }
@@ -348,7 +356,9 @@ function renderList() {
   const q = $('q').value.trim().toLowerCase();
   const ul = $('list'), top = ul.scrollTop; ul.textContent = '';
   let n = 0;
-  for (const f of [...files].sort(SORTS[sortKey])) {
+  const sorted = [...files].sort(SORTS[sortKey]);
+  if (phone) { const i = sorted.findIndex((f) => f.name === PHONE_FILE); if (i > 0) sorted.unshift(...sorted.splice(i, 1)); } // iPhone.md をいちばん上に
+  for (const f of sorted) {
     const t = texts.get(f.name); let sub = t ? firstLine(t.text) || '（空）' : '';
     if (q) {
       const i = t ? t.text.toLowerCase().indexOf(q) : -1;
@@ -379,6 +389,7 @@ function render() {
 }
 async function openFile(name, keepScroll) {
   if (cur && cur.name === name) return;
+  if (phone && name === PHONE_FILE) return openPhone();
   if (!(await flush())) return;
   const f = files.find((x) => x.name === name), c = texts.get(name);
   let d = c && f && c.rev === f.rev ? c : null;
@@ -392,6 +403,9 @@ async function openFile(name, keepScroll) {
   editor.set(d.text); $('title').value = bare(name);
   $('title').disabled = $('delBtn').disabled = false;
   $('panes').hidden = false; $('empty').hidden = true;
+  // iPhone 表示では iPhone.md 以外は読むだけ（PC と同じメモを同時に触らない）
+  document.body.classList.toggle('ro', phone); $('ed').readOnly = phone;
+  if (phone) { $('title').disabled = true; $('panes').className = 'mode-preview'; }
   if (!keepScroll) $('pv').scrollTop = 0;
   history.replaceState(null, '', '#' + encodeURIComponent(name));
   document.title = bare(name) + ' — Memue';
@@ -493,49 +507,217 @@ function setMode(m) {
   if (m === 'preview') { render(); if (document.activeElement) document.activeElement.blur(); } else if (cur) editor.focus();
 }
 $('modeBtn').onclick = () => setMode(isPreview() ? 'edit' : 'preview');
-$('menuBtn').onclick = () => document.body.classList.toggle('menu');
+$('menuBtn').onclick = () => {
+  document.body.classList.toggle('menu');
+  if (phone && document.body.classList.contains('menu')) loadFiles().catch(() => {}); // iPhone 表示では、一覧は開いたときだけ読む
+};
 $('scrim').onclick = () => document.body.classList.remove('menu');
 addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
   if (mod && k === 's') { e.preventDefault(); save(); return; }
-  if (mod && k === 'e' && cur && !tasksOpen()) { e.preventDefault(); setMode(isPreview() ? 'edit' : 'preview'); }
+  if (mod && k === 'e' && cur && !tasksOpen() && !phone) { e.preventDefault(); setMode(isPreview() ? 'edit' : 'preview'); }
 });
 
+// ---------- iPhone 表示（1枚のメモ iPhone.md だけを書く軽い表示） ----------
+// 起動するとすぐ iPhone.md が開いて書ける。書いた内容はまず端末（localStorage）に入れ、つながったら Dropbox へ送る。
+// iPhone.md に書くのは iPhone だけ、という約束にして PC とぶつからないようにする。ほかのメモは一覧から読めるが、編集はしない。
+// PC でも iPhone.md が書き換えられていて、iPhone 側にもまだ送っていない変更があるときは、PC 側の内容を別のメモに残してから送る。
+// iPhone / iPad では自動でこの表示になる。?phone=1 / ?phone=0 か、一覧の下のボタンで切り替えられる（memue.phone に覚える）。
+const PHONE_FILE = 'iPhone.md';
+const PD_KEY = 'memue.phone.draft'; // {text, base(Dropbox の rev), dirty(未送信), bom, crlf}
+{ const q = new URLSearchParams(location.search).get('phone'); if (q === '1' || q === '0') lsSet('memue.phone', q); }
+const isIOS = /iP(hone|od|ad)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const phone = lsGet('memue.phone') ? lsGet('memue.phone') === '1' : isIOS;
+let pd = null, pdTimer = null, pushTimer = null, pushing = null, pushAgain = false, pSyncing = false, lastTried = null;
+const readDraft = () => { try { return JSON.parse(lsGet(PD_KEY) || 'null'); } catch { return null; } };
+function writeDraft() {
+  clearTimeout(pdTimer); if (!pd) return true;
+  try { localStorage.setItem(PD_KEY, JSON.stringify(pd)); return true; }
+  catch { setStatus('端末に保存できません', true); return false; }
+}
+const stamp = () => { const d = new Date(), p = (x) => String(x).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; };
+const notFound = (e) => e.status === 409 || e.name === 'NotFoundError' || /not_found|見つかりません/.test(e.summary || e.message || '');
+
+async function startPhone() {
+  document.body.classList.add('phone');
+  $('app').hidden = false;
+  pd = readDraft() || { text: '', base: null, dirty: false, bom: false, crlf: false };
+  openPhone(); // 通信を待たずに、端末にある内容をすぐ出す
+  try { files = JSON.parse(lsGet('memue.files') || '[]'); } catch { files = []; }
+  for (const [k, v] of await idb.all('texts')) texts.set(k, v);
+  renderList();
+  loadTasks().catch((e) => setStatus('タスクを読めません: ' + e.message, true));
+  await phoneSync();
+  if (!matchMedia('(max-width: 760px)').matches) loadFiles().catch(() => {}); // 一覧が常に出ている幅のとき
+  setInterval(() => { if (!document.hidden) phoneSync(); }, 30000);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { writeDraft(); phonePush(); } else phoneSync(); });
+  addEventListener('pagehide', writeDraft);
+  addEventListener('online', () => phonePush());
+}
+function openPhone() {
+  clearTimeout(saveTimer);
+  cur = { name: PHONE_FILE, phone: true, dirty: false, rev: pd.base };
+  document.body.classList.remove('ro'); $('ed').readOnly = false;
+  editor.set(pd.text); $('title').value = 'iPhone'; $('title').disabled = $('delBtn').disabled = true;
+  $('panes').hidden = false; $('empty').hidden = true; $('panes').className = 'mode-edit';
+  history.replaceState(null, '', location.pathname + location.search);
+  document.title = 'iPhone — Memue';
+  setStatus(pd.dirty ? '端末に保存' : '');
+  if (files.length) renderList();
+}
+function phoneInput() { // 打つたびには何もしない。止まったら端末へ、もう少し止まったら Dropbox へ
+  pd.text = editor.get(); pd.dirty = true;
+  clearTimeout(pdTimer); pdTimer = setTimeout(() => { if (writeDraft()) setStatus('端末に保存'); }, 300);
+  clearTimeout(pushTimer); pushTimer = setTimeout(phonePush, 1500);
+}
+function adoptPhone(text, rev, fmt) { // Dropbox 側の内容に合わせる（こちらに未送信の変更が無いときだけ呼ぶ）
+  pd = { text, base: rev, dirty: false, bom: !!(fmt && fmt.bom), crlf: !!(fmt && fmt.crlf) }; writeDraft();
+  if (rev) setText(PHONE_FILE, { rev, text, bom: pd.bom, crlf: pd.crlf });
+  if (cur && cur.phone && $('ed').value !== text) {
+    const ed = $('ed'), a = Math.min(ed.selectionStart, text.length), top = ed.scrollTop;
+    ed.value = text; ed.setSelectionRange(a, a); ed.scrollTop = top;
+  }
+  if (cur && cur.phone) cur.rev = rev;
+}
+async function keepRemote() { // 送ろうとしたら Dropbox 側が変わっていた
+  let d = null;
+  try { d = await backend.download(PHONE_FILE); } catch (e) { if (!notFound(e)) throw e; }
+  if (!d) { pd.base = null; return; } // PC で消された：新しく作り直す
+  if (d.text !== pd.text && d.text !== lastTried) { // 自分が前に送った内容ではない＝PC での変更。消さずに別のメモに残す
+    const keep = stamp() + ' iPhone（PCで変更）.md';
+    await backend.upload(keep, '# iPhone（PCで変更）\n\n' + d.text, 'add', d);
+    alert('PC でも iPhone.md が変更されていました。PC 側の内容は「' + bare(keep) + '」に残し、iPhone の内容を保存します。');
+  }
+  pd.base = d.rev;
+}
+async function phonePush() {
+  clearTimeout(pushTimer);
+  if (!pd || !pd.dirty || !backend) return;
+  if (pushing) { pushAgain = true; return; }
+  writeDraft();
+  pushing = (async () => {
+    for (let tries = 0; tries < 3; tries++) {
+      const text = pd.text;
+      try {
+        lastTried = text;
+        const m = await backend.upload(PHONE_FILE, text, pd.base ? { update: pd.base } : 'add', pd);
+        pd.base = m.rev; if (pd.text === text) pd.dirty = false;
+        writeDraft(); setText(PHONE_FILE, { rev: m.rev, text, bom: pd.bom, crlf: pd.crlf });
+        if (cur && cur.phone) { cur.rev = m.rev; if (!pd.dirty) setStatus('同期済み'); }
+        return;
+      } catch (e) {
+        try { if (isConflict(e)) { await keepRemote(); continue; } } catch (e2) { e = e2; }
+        if (cur && cur.phone) setStatus(navigator.onLine ? '送れません（端末に保存済み）' : 'オフライン（端末に保存済み）');
+        pushTimer = setTimeout(phonePush, 10000); return;
+      }
+    }
+  })();
+  try { await pushing; } finally { pushing = null; }
+  if (pushAgain) { pushAgain = false; phonePush(); }
+}
+async function phoneSync() { // iPhone.md と tasks.md の版だけを見て、変わっていたら読む
+  if (pSyncing || !pd || !backend) return; pSyncing = true;
+  try {
+    const [m, tm] = await Promise.all([backend.stat(PHONE_FILE), backend.stat(TASKS_FILE)]);
+    tasksRemote(tm);
+    if (pd.dirty || pushing) phonePush(); // 送り待ちがあれば送る（Dropbox 側が変わっていれば、送るときに残す）
+    else if (!m) { if (pd.base) adoptPhone('', null); } // PC で消された
+    else if (m.rev !== pd.base) {
+      const d = await backend.download(PHONE_FILE);
+      if (!pd.dirty && !pushing) adoptPhone(d.text, d.rev, d);
+    }
+  } catch (e) {
+    if (cur && cur.phone && !navigator.onLine) setStatus('オフライン');
+  } finally { pSyncing = false; }
+}
+function setupPhoneBtn() { // 一覧の下に、iPhone 表示の切り替えを出す（iPhone / iPad か、一度切り替えたことがある端末だけ）
+  if (!isIOS && !lsGet('memue.phone')) return;
+  $('phoneRow').hidden = false;
+  $('phoneBtn').textContent = phone ? 'すべてのメモを編集する表示に' : 'iPhone 表示（iPhone.md だけ書く）に';
+  $('phoneBtn').onclick = async () => {
+    if (phone) { await phonePush(); if (pd && pd.dirty && !confirm('まだ Dropbox に送れていない内容があります（端末には残っています）。切り替えますか？')) return; }
+    else if (!(await flush())) return;
+    if (cur) cur.dirty = false;
+    lsSet('memue.phone', phone ? '0' : '1'); location.href = location.pathname;
+  };
+}
+$('backBtn').onclick = () => { document.body.classList.remove('menu'); showTasks(false); openPhone(); };
+
 // ---------- タスク（メモと同じフォルダの tasks.md に保存。Android のウィジェットもここを読む） ----------
-// tasks.md の書式：1行1件。「- [ ] 本文」が未完了、「- [x] 本文」が完了（未完了を上、完了を下に書く）。
-// タスク以外の行（見出しなど）は消さずに先頭へ残す。
+// tasks.md の書式：「## ボード名」の見出しでボードを分け、その下に1行1件。「- [ ] 本文」が未完了、「- [x] 本文」が完了。
+// 見出しより前のタスク行、見出しのない古い書式のタスクは、最初のボードのものとして扱う。
+// タスクでも見出しでもない行は消さずに残す（見出しより前の行は先頭に、ボードの中の行はそのボードの見出しの下に）。
 // 2台で同時に変えたときに備え、こちらでした操作を ops に記録しておき、競合したら最新の tasks.md に操作だけを当て直す。
 const TASKS_FILE = 'tasks.md';
 const isTasksFile = (n) => n.toLowerCase() === TASKS_FILE;
+const DEFAULT_BOARDS = ['すぐやる', 'あとで', '研究'];
 const OLD_TKEY = 'memue.tasks';           // 以前のブラウザ内保存（最初の読み込みで tasks.md に移す）
 const TCACHE = 'memue.tasks.cache';      // 起動直後にすぐ出すための写し {rev, text}
-let tasks = [], extra = [], tRev = null, ops = [], tSaveTimer = null, tSaving = null, tLoaded = false;
+let T = { list: [], other: [], boards: [...DEFAULT_BOARDS], notes: {} }; // list の各要素 = {id, t, done, b(ボード名)}
+let tRev = null, ops = [], tSaveTimer = null, tSaving = null, tLoaded = false;
 let doneOpen = lsGet('memue.tasks.doneOpen') === '1';
+let board = lsGet('memue.tasks.board') || DEFAULT_BOARDS[0];
+const curBoard = () => (T.boards.includes(board) ? board : T.boards[0]);
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 function parseTasks(text) {
-  const list = [], other = [];
+  const list = [], other = [], boards = [], notes = {};
+  let b = null;
   for (const line of text.split('\n')) {
+    const h = /^## +(.+?)\s*$/.exec(line);
+    if (h) { b = h[1]; if (!boards.includes(b)) boards.push(b); continue; }
     const m = /^\s*[-*+] \[( |x|X)\] ?(.*)$/.exec(line);
-    if (m) { if (m[2].trim()) list.push({ id: newId(), t: m[2].trim(), done: m[1] !== ' ' }); }
-    else if (line.trim()) other.push(line);
+    if (m) { if (m[2].trim()) list.push({ id: newId(), t: m[2].trim(), done: m[1] !== ' ', b }); }
+    else if (line.trim()) (b ? (notes[b] = notes[b] || []) : other).push(line);
   }
-  return { list, other };
+  if (!boards.length) boards.push(...DEFAULT_BOARDS);
+  for (const x of list) if (x.b == null) x.b = boards[0];
+  return { list, other, boards, notes };
 }
-const serializeTasks = () => [...extra, ...tasks.filter((t) => !t.done).map((t) => '- [ ] ' + t.t), ...tasks.filter((t) => t.done).map((t) => '- [x] ' + t.t)].join('\n') + '\n';
-function applyOp(list, op) { // 本文で相手を探す（id は端末ごとに違うため）
-  const i = op.t != null ? list.findIndex((x) => x.t === op.t) : -1;
-  if (op.k === 'add') { if (i < 0) list.push({ id: newId(), t: op.t, done: !!op.done }); }
-  else if (op.k === 'done' && i >= 0) { const [x] = list.splice(i, 1); x.done = op.done; if (x.done) list.splice(list.findIndex((y) => y.done) < 0 ? list.length : list.findIndex((y) => y.done), 0, x); else list.push(x); }
-  else if (op.k === 'edit' && i >= 0) list[i].t = op.to;
-  else if (op.k === 'del' && i >= 0) list.splice(i, 1);
-  else if (op.k === 'move' && i >= 0 && !list[i].done) { // 未完了の隣と入れ替える
-    let j = i + op.dir; while (j >= 0 && j < list.length && list[j].done) j += op.dir;
-    if (j >= 0 && j < list.length) [list[i], list[j]] = [list[j], list[i]];
+function serializeTasks() {
+  const out = [...T.other];
+  for (const b of T.boards) {
+    if (out.length) out.push('');
+    const mine = T.list.filter((t) => t.b === b);
+    out.push('## ' + b, ...(T.notes[b] || []), ...mine.filter((t) => !t.done).map((t) => '- [ ] ' + t.t), ...mine.filter((t) => t.done).map((t) => '- [x] ' + t.t));
   }
-  else if (op.k === 'clear') { for (let j = list.length - 1; j >= 0; j--) if (list[j].done) list.splice(j, 1); }
+  return out.join('\n') + '\n';
 }
-function change(op) { // 画面の tasks に当てて記録し、少し待って保存
-  applyOp(tasks, op); ops.push(op); renderTasks();
+function applyOp(s, op) { // 本文とボードで相手を探す（id は端末ごとに違うため）。他の端末でボードを移されていたら本文だけで探す
+  const L = s.list;
+  let i = op.t != null ? L.findIndex((x) => x.t === op.t && x.b === op.b) : -1;
+  if (i < 0 && op.t != null && op.k !== 'add') i = L.findIndex((x) => x.t === op.t);
+  const addBoard = (b) => { if (!s.boards.includes(b)) s.boards.push(b); };
+  const place = (x) => { // 未完了はボードの末尾、完了はボードの完了のいちばん上（新しく済ませたものが上）
+    const j = x.done ? L.findIndex((y) => y.done && y.b === x.b) : -1;
+    if (j < 0) L.push(x); else L.splice(j, 0, x);
+  };
+  if (op.k === 'add') { addBoard(op.b); if (i < 0) L.push({ id: newId(), t: op.t, done: !!op.done, b: op.b }); }
+  else if (op.k === 'done' && i >= 0) { const [x] = L.splice(i, 1); x.done = op.done; place(x); }
+  else if (op.k === 'edit' && i >= 0) L[i].t = op.to;
+  else if (op.k === 'del' && i >= 0) L.splice(i, 1);
+  else if (op.k === 'move' && i >= 0 && !L[i].done) { // 同じボードの未完了の隣と入れ替える
+    const b = L[i].b; let j = i + op.dir;
+    while (j >= 0 && j < L.length && (L[j].done || L[j].b !== b)) j += op.dir;
+    if (j >= 0 && j < L.length) [L[i], L[j]] = [L[j], L[i]];
+  }
+  else if (op.k === 'board' && i >= 0) { addBoard(op.to); const [x] = L.splice(i, 1); x.b = op.to; place(x); }
+  else if (op.k === 'clear') { for (let j = L.length - 1; j >= 0; j--) if (L[j].done && (op.b == null || L[j].b === op.b)) L.splice(j, 1); }
+  else if (op.k === 'addBoard') addBoard(op.name);
+  else if (op.k === 'renameBoard') {
+    const k = s.boards.indexOf(op.from); if (k < 0) return;
+    if (s.boards.includes(op.to)) s.boards.splice(k, 1); else s.boards[k] = op.to; // 同名があればそちらにまとめる
+    for (const x of L) if (x.b === op.from) x.b = op.to;
+    if (s.notes[op.from]) { s.notes[op.to] = (s.notes[op.to] || []).concat(s.notes[op.from]); delete s.notes[op.from]; }
+  }
+  else if (op.k === 'delBoard') {
+    const k = s.boards.indexOf(op.name); if (k >= 0) s.boards.splice(k, 1);
+    for (let j = L.length - 1; j >= 0; j--) if (L[j].b === op.name) L.splice(j, 1);
+    delete s.notes[op.name];
+    if (!s.boards.length) s.boards.push(DEFAULT_BOARDS[0]);
+  }
+}
+function change(op) { // 画面の T に当てて記録し、少し待って保存
+  applyOp(T, op); ops.push(op); renderTasks();
   clearTimeout(tSaveTimer); tSaveTimer = setTimeout(saveTasks, 800);
 }
 async function fetchTasks() {
@@ -543,17 +725,18 @@ async function fetchTasks() {
   catch (e) { if (e.status === 409 || e.name === 'NotFoundError' || /not_found|見つかりません/.test(e.summary || e.message || '')) return { rev: null, text: '' }; throw e; }
 }
 function useTasksText(rev, text) {
-  const p = parseTasks(text); tasks = p.list; extra = p.other; tRev = rev;
+  T = parseTasks(text); tRev = rev;
   lsSet(TCACHE, JSON.stringify({ rev, text }));
 }
+const typingInTasks = () => document.activeElement && document.activeElement.closest('#tasks');
 async function loadTasks() {
   try { const c = JSON.parse(lsGet(TCACHE) || 'null'); if (c && !tLoaded) { useTasksText(c.rev, c.text); renderTasks(); } } catch {}
   const r = await fetchTasks();
   if (ops.length) return; // 読み込み中にこちらで変えた分は、保存のときに当て直す
   useTasksText(r.rev, r.text); tLoaded = true;
   let old = []; try { old = JSON.parse(lsGet(OLD_TKEY) || '[]'); } catch {}
-  if (Array.isArray(old) && old.length) { for (const o of old) if (o && o.t) change({ k: 'add', t: String(o.t).replace(/\s+/g, ' ').trim(), done: !!o.done }); lsSet(OLD_TKEY, null); }
-  if (!document.activeElement || !document.activeElement.closest('#tasks')) renderTasks();
+  if (Array.isArray(old) && old.length) { for (const o of old) if (o && o.t) change({ k: 'add', t: String(o.t).replace(/\s+/g, ' ').trim(), done: !!o.done, b: T.boards[0] }); lsSet(OLD_TKEY, null); }
+  if (!typingInTasks()) renderTasks();
 }
 async function saveTasks() {
   clearTimeout(tSaveTimer);
@@ -569,8 +752,8 @@ async function saveTasks() {
       } catch (e) {
         if (!isConflict(e)) { setStatus('タスクを保存できません: ' + e.message, true); tSaveTimer = setTimeout(saveTasks, 5000); return; }
         const r = await fetchTasks(); const p = parseTasks(r.text); // 他の端末の変更を取り込み、こちらの操作だけを当て直す
-        for (const op of ops) applyOp(p.list, op);
-        tasks = p.list; extra = p.other; tRev = r.rev; renderTasks();
+        for (const op of ops) applyOp(p, op);
+        T = p; tRev = r.rev; renderTasks();
       }
     }
     setStatus('タスクを保存できません（競合が続いています）', true);
@@ -581,32 +764,82 @@ function tasksRemote(f) { // 一覧の更新のたびに呼ばれる。tasks.md 
   if (!tLoaded || ops.length || tSaving) return;
   const rev = f ? f.rev : null;
   if (rev === tRev) return;
-  fetchTasks().then((r) => { if (ops.length || tSaving) return; useTasksText(r.rev, r.text); if (!document.activeElement || !document.activeElement.closest('#tasks')) renderTasks(); }).catch(() => {});
+  fetchTasks().then((r) => { if (ops.length || tSaving) return; useTasksText(r.rev, r.text); if (!typingInTasks()) renderTasks(); }).catch(() => {});
 }
 const tasksOpen = () => document.body.classList.contains('tasks');
 const composing = (e) => e.isComposing || e.keyCode === 229; // 日本語の変換を確定する Enter は無視
-function showTasks(on) {
-  if (on === tasksOpen()) return;
+function setBoard(b) { board = b; lsSet('memue.tasks.board', b); }
+// b を渡すとそのボードを開く（Android のウィジェットから showTasks(true, "あとで") のように呼ぶ）
+function showTasks(on, b) {
+  if (b) setBoard(String(b));
+  if (on === tasksOpen()) { if (on && b) renderTasks(); return; }
   document.body.classList.toggle('tasks', on);
   $('tasksBtn').setAttribute('aria-pressed', String(on));
   if (on) { renderTasks(); document.body.classList.remove('menu'); if (matchMedia('(pointer: fine)').matches) $('taskNew').focus(); }
   else if (cur && !isPreview()) editor.focus();
 }
+const cleanName = (v) => String(v || '').replace(/\s+/g, ' ').replace(/^#+\s*/, '').trim();
+let tPtrDown = false;
+function fitTx(tx) {
+  const sc = $('tasks'), top = sc.scrollTop;
+  tx.style.height = '0px';
+  tx.style.height = (tx.scrollHeight + tx.offsetHeight - tx.clientHeight) + 'px';
+  sc.scrollTop = top;
+}
+function openTx(tx) { tx.classList.add('open'); fitTx(tx); }
+function closeTx(tx) { tx.classList.remove('open'); tx.style.height = ''; tx.scrollTop = 0; tx.scrollLeft = 0; }
+function collapseTasks() {
+  for (const tx of document.querySelectorAll('#tasks .tx.open')) if (tx !== document.activeElement) closeTx(tx);
+}
+addEventListener('pointerdown', (e) => { if (e.button === 0) tPtrDown = true; }, true);
+const endPtr = () => { if (!tPtrDown) return; tPtrDown = false; setTimeout(collapseTasks, 0); };
+addEventListener('pointerup', endPtr, true);
+addEventListener('pointercancel', endPtr, true);
+addEventListener('blur', endPtr);
+addEventListener('resize', () => {
+  const a = document.activeElement;
+  if (a && a.classList.contains('tx') && a.classList.contains('open')) fitTx(a);
+});
 function renderTasks(focusId) {
-  const open = tasks.filter((t) => !t.done), done = tasks.filter((t) => t.done); // 完了は新しく済ませたものが上
+  const b = curBoard();
+  const mine = T.list.filter((t) => t.b === b);
+  const open = mine.filter((t) => !t.done), done = mine.filter((t) => t.done); // 完了は新しく済ませたものが上
+  // ボードの切り替え
+  const tabs = T.boards.map((name) => {
+    const n = T.list.filter((t) => t.b === name && !t.done).length;
+    const tb = el('button', 'board', n ? name + ' ' + n : name);
+    tb.setAttribute('aria-pressed', String(name === b));
+    tb.onclick = () => { setBoard(name); renderTasks(); if (matchMedia('(pointer: fine)').matches) $('taskNew').focus(); };
+    return tb;
+  });
+  const add = el('button', 'board add', '＋'); add.title = 'ボードを追加';
+  add.onclick = () => {
+    const name = cleanName(prompt('新しいボードの名前'));
+    if (!name) return;
+    if (!T.boards.includes(name)) change({ k: 'addBoard', name });
+    setBoard(name); renderTasks();
+  };
+  $('boards').replaceChildren(...tabs, add);
+  $('taskNew').placeholder = '「' + b + '」に追加（Enter）';
   const row = (t) => {
     const li = el('li', t.done ? 'done' : ''); li.dataset.id = t.id;
     const cb = el('input'); cb.type = 'checkbox'; cb.checked = !!t.done; cb.title = t.done ? '未完了に戻す' : '完了にする';
-    cb.onchange = () => change({ k: 'done', t: t.t, done: cb.checked });
-    const tx = el('input', 'tx'); tx.value = t.t; tx.spellcheck = false;
+    cb.onchange = () => change({ k: 'done', t: t.t, b: t.b, done: cb.checked });
+    const tx = el('textarea', 'tx'); tx.rows = 1; tx.value = t.t; tx.spellcheck = false;
+    tx.onfocus = () => openTx(tx);
+    tx.oninput = () => { if (tx.classList.contains('open')) fitTx(tx); };
+    tx.onblur = () => { if (!tPtrDown) closeTx(tx); };
     tx.onkeydown = (e) => {
-      if (e.key === 'Enter' && !composing(e)) tx.blur();
+      if (e.key === 'Enter' && !composing(e)) { e.preventDefault(); tx.blur(); }
       else if (e.key === 'Escape') { tx.value = t.t; tx.blur(); }
       else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !t.done) { e.preventDefault(); tx.onchange(); moveTask(t, e.key === 'ArrowUp' ? -1 : 1); }
     };
-    tx.onchange = () => { const v = tx.value.replace(/\s+/g, ' ').trim(); if (!v) return removeTask(t); if (v !== t.t) change({ k: 'edit', t: t.t, to: v }); };
+    tx.onchange = () => { const v = tx.value.replace(/\s+/g, ' ').trim(); if (!v) return removeTask(t); if (tx.value !== v) tx.value = v; if (v !== t.t) change({ k: 'edit', t: t.t, b: t.b, to: v }); };
+    const mv = el('select', 'mv'); mv.title = '別のボードへ移す';
+    for (const name of T.boards) { const o = el('option', '', name); o.value = name; o.selected = name === t.b; mv.append(o); }
+    mv.onchange = () => { if (mv.value !== t.b) change({ k: 'board', t: t.t, b: t.b, to: mv.value }); };
     const del = el('button', 'del', '削除'); del.title = 'このタスクを削除'; del.onclick = () => removeTask(t);
-    li.append(cb, tx, del); return li;
+    li.append(cb, tx, mv, del); return li;
   };
   $('taskList').replaceChildren(...open.map(row));
   $('taskEmpty').hidden = open.length > 0;
@@ -614,25 +847,38 @@ function renderTasks(focusId) {
   $('doneToggle').textContent = '完了 ' + done.length + ' 件を' + (doneOpen ? '隠す' : '表示');
   $('doneList').hidden = !doneOpen;
   $('doneList').replaceChildren(...(doneOpen ? done.map(row) : []));
-  $('tasksBtn').textContent = open.length ? 'タスク ' + open.length : 'タスク';
+  const total = T.list.filter((t) => !t.done).length;
+  $('tasksBtn').textContent = total ? 'タスク ' + total : 'タスク';
   if (focusId) { const i = document.querySelector('#tasks li[data-id="' + focusId + '"] .tx'); if (i) i.focus(); }
 }
-function removeTask(t) { change({ k: 'del', t: t.t }); }
-function moveTask(t, dir) { // 未完了どうしで入れ替える
-  const open = tasks.filter((x) => !x.done), i = open.indexOf(t), j = i + dir;
+function removeTask(t) { change({ k: 'del', t: t.t, b: t.b }); }
+function moveTask(t, dir) { // 同じボードの未完了どうしで入れ替える
+  const open = T.list.filter((x) => !x.done && x.b === t.b), i = open.indexOf(t), j = i + dir;
   if (i < 0 || j < 0 || j >= open.length) return;
-  change({ k: 'move', t: t.t, dir }); renderTasks(t.id);
+  change({ k: 'move', t: t.t, b: t.b, dir }); renderTasks(t.id);
 }
 $('taskNew').onkeydown = (e) => {
   if (e.key !== 'Enter' || composing(e)) return;
   const v = e.target.value.replace(/\s+/g, ' ').trim(); if (!v) return;
-  e.target.value = ''; change({ k: 'add', t: v });
+  e.target.value = ''; change({ k: 'add', t: v, b: curBoard() });
 };
 $('doneToggle').onclick = () => { doneOpen = !doneOpen; lsSet('memue.tasks.doneOpen', doneOpen ? '1' : null); renderTasks(); };
 $('doneClear').onclick = () => {
-  const n = tasks.filter((t) => t.done).length;
-  if (!n || !confirm('完了したタスク ' + n + ' 件を消しますか？（元に戻せません）')) return;
-  change({ k: 'clear' });
+  const b = curBoard(), n = T.list.filter((t) => t.done && t.b === b).length;
+  if (!n || !confirm('「' + b + '」の完了したタスク ' + n + ' 件を消しますか？（元に戻せません）')) return;
+  change({ k: 'clear', b });
+};
+$('boardRename').onclick = () => {
+  const from = curBoard(), to = cleanName(prompt('ボードの新しい名前', from));
+  if (!to || to === from) return;
+  if (T.boards.includes(to) && !confirm('「' + to + '」はすでにあります。「' + from + '」のタスクをそちらにまとめますか？')) return;
+  change({ k: 'renameBoard', from, to }); setBoard(to); renderTasks();
+};
+$('boardDel').onclick = () => {
+  const name = curBoard(), n = T.list.filter((t) => t.b === name).length;
+  if (T.boards.length < 2) { alert('最後のボードは削除できません。'); return; }
+  if (!confirm('ボード「' + name + '」を削除しますか？' + (n ? '\n中のタスク ' + n + ' 件（完了を含む）も消えます。' : ''))) return;
+  change({ k: 'delBoard', name }); setBoard(T.boards[0]); renderTasks();
 };
 $('tasksBtn').onclick = () => showTasks(!tasksOpen());
 

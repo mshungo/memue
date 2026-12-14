@@ -47,6 +47,7 @@
     <div class="side-foot">
       <div class="foot-row"><span id="count" class="muted"></span></div>
       <div class="foot-row"><button id="switchBtn" title="Dropbox / このPCのフォルダ を切り替える">保存先を切替</button><button id="logoutBtn">接続を解除</button></div>
+      <div class="foot-row" id="phoneRow" hidden><button id="phoneBtn"></button></div>
     </div>
   </aside>
   <div id="scrim"></div>
@@ -57,6 +58,7 @@
       <input id="title" spellcheck="false" placeholder="ファイル名" disabled>
       <span id="tasksHead">タスク</span>
       <span id="status" class="muted"></span>
+      <button id="backBtn" title="iPhone.md に戻る">iPhone に戻る</button>
       <button id="modeBtn"></button>
       <button id="delBtn" title="削除" disabled>削除</button>
       <button id="tasksBtn" title="タスクの一覧" aria-pressed="false">タスク</button>
@@ -68,12 +70,14 @@
     </div>
     <div id="empty">メモを選択するか、「＋ 新規」で作成してください</div>
     <section id="tasks">
+      <nav id="boards" aria-label="ボード"></nav>
       <input id="taskNew" placeholder="タスクを追加（Enter）" autocomplete="off" spellcheck="false">
       <ul id="taskList" class="tasklist"></ul>
       <p id="taskEmpty" class="muted">未完了のタスクはありません。</p>
       <div id="doneHead" hidden><button id="doneToggle"></button><button id="doneClear">完了したタスクを消す</button></div>
       <ul id="doneList" class="tasklist" hidden></ul>
-      <p class="muted tasks-note">タスクはメモと同じフォルダの tasks.md に保存されます（Android のウィジェットにも出ます）。Alt+↑↓ で並べ替え。</p>
+      <div id="boardFoot"><button id="boardRename">ボード名を変更</button><button id="boardDel">このボードを削除</button></div>
+      <p class="muted tasks-note">タスクはメモと同じフォルダの tasks.md に保存されます。ボードは「## ボード名」の見出しです（Android のウィジェットにも出ます）。Alt+↑↓ で並べ替え。</p>
     </section>
   </main>
 </div>
