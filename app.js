@@ -303,8 +303,8 @@ $('logoutBtn').onclick = async () => {
 };
 
 async function startApp() {
-  const wantTasks = location.hash === '#tasks'; // アウトライナーの「タスク」から来た
-  if (wantTasks) history.replaceState(null, '', location.pathname + location.search);
+  const wantTasks = location.hash === '#tasks', wantMemo = location.hash === '#memo'; // アウトライナーの「タスク」「メモ」から来た
+  if (wantTasks || wantMemo) history.replaceState(null, '', location.pathname + location.search);
   setupPhoneBtn();
   if (phone) return startPhone(wantTasks);
   $('app').hidden = false;
@@ -321,6 +321,7 @@ async function startApp() {
   if (!cached) await first; else first.catch(async (e) => { if (backend.exists && !(await backend.exists())) folderLost(); else setStatus(navigator.onLine ? e.message : 'オフラインです', true); });
   setInterval(() => { if (!document.hidden) loadFiles().catch(() => {}); }, backend.refreshMs);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) loadFiles().catch(() => {}); });
+  if (wantMemo) openLatest();
 }
 
 // ---------- 一覧・検索 ----------
@@ -414,6 +415,15 @@ async function openFile(name, keepScroll) {
   document.title = bare(name) + ' — Memue';
   setStatus(''); if (isPreview()) render(); else if (matchMedia('(pointer: fine)').matches) editor.focus();
   renderList();
+}
+// 見出しの「メモ」：更新がいちばん新しいメモを開く。手元の一覧ですぐ開き、裏で一覧を取り直してもっと新しいものがあれば開き直す
+async function openLatest() {
+  const open = async () => { const f = [...files].sort(SORTS['mtime-desc'])[0]; if (f) await openFile(f.name); };
+  if (cur && cur.dirty) return; // 書きかけ＝いちばん新しい
+  await open();
+  const was = cur;
+  try { await loadFiles(); } catch { return; }
+  if (cur && was && cur.name === was.name && !cur.dirty && !tasksOpen()) await open();
 }
 function closeFile() {
   cur = null; clearTimeout(saveTimer);
@@ -886,7 +896,7 @@ $('boardDel').onclick = () => {
   change({ k: 'delBoard', name }); setBoard(T.boards[0]); renderTasks();
 };
 $('tasksBtn').onclick = () => showTasks(true);
-$('memoBtn').onclick = () => { showTasks(false); if (phone && !cur) openPhone(); };
+$('memoBtn').onclick = () => { showTasks(false); if (!phone) openLatest(); else if (!cur) openPhone(); };
 
 // ---------- アウトライナー（別ページ。データはそのページがブラウザ内に保存） ----------
 // 移る前に、メモ・タスク・iPhone.md の書きかけを送っておく。履歴は積まない（戻るボタンで行き来がループしないように）
