@@ -128,7 +128,7 @@ const dropboxBackend = {
     let r = await rpc('files/list_folder', { path: ROOT, limit: 2000 });
     const out = r.entries;
     while (r.has_more) { r = await rpc('files/list_folder/continue', { cursor: r.cursor }); out.push(...r.entries); }
-    return out.filter((e) => e['.tag'] === 'file' && /\.md$/i.test(e.name))
+    return out.filter((e) => e['.tag'] === 'file' && (/\.md$/i.test(e.name) || e.name === TAGS_FILE))
       .map((e) => ({ name: e.name, rev: e.rev, mtime: Date.parse(e.client_modified || e.server_modified), size: e.size }));
   },
   async download(name) {
@@ -170,7 +170,7 @@ function localBackend(dir) {
     async list() {
       const out = [];
       for await (const [name, h] of dir.entries()) {
-        if (h.kind !== 'file' || !/\.md$/i.test(name)) continue;
+        if (h.kind !== 'file' || !(/\.md$/i.test(name) || name === TAGS_FILE)) continue;
         const f = await h.getFile(); out.push({ name, rev: revOf(f), mtime: f.lastModified, size: f.size });
       }
       return out;
@@ -206,10 +206,11 @@ let backend = null;
 let files = [], cur = null; // cur = {name, rev, dirty, bom, crlf}
 const texts = new Map();    // name -> {rev, text, bom, crlf}  本文キャッシュ（検索・一覧の見出し・即時表示用）
 let saveTimer = null, saving = null;
-const setText = (name, o) => { texts.set(name, o); idb.put('texts', name, o); };
+const setText = (name, o) => { texts.set(name, o); idb.put('texts', name, o); clearTimeout(retagTimer); retagTimer = setTimeout(retag, 400); };
+let retagTimer = null;
 const dropText = (name) => { texts.delete(name); idb.del('texts', name); };
 const saveFilesCache = () => lsSet('memue.files', JSON.stringify(files));
-const clearCaches = async () => { await idb.clear('texts'); lsSet('memue.files', null); };
+const clearCaches = async () => { await idb.clear('texts'); lsSet('memue.files', null); lsSet(GCACHE, null); lsSet(GAUTO, null); };
 
 const SORTS = {
   'mtime-desc': (a, b) => b.mtime - a.mtime,
@@ -316,6 +317,7 @@ async function startApp() {
   for (const [k, v] of await idb.all('texts')) texts.set(k, v);
   const cached = files.length > 0;
   loadTasks().catch((e) => setStatus('タスクを読めません: ' + e.message, true));
+  loadTags().catch((e) => { if (navigator.onLine) setStatus('タグを読めません: ' + e.message, true); });
   if (cached) { renderList(); if (h && files.some((f) => f.name === h)) openFile(h); else setStatus('更新を確認中…'); }
   const first = loadFiles().then(() => { if (!cur) setStatus(''); if (!cached && h && files.some((f) => f.name === h)) openFile(h); });
   if (!cached) await first; else first.catch(async (e) => { if (backend.exists && !(await backend.exists())) folderLost(); else setStatus(navigator.onLine ? e.message : 'オフラインです', true); });
@@ -327,8 +329,9 @@ async function startApp() {
 // ---------- 一覧・検索 ----------
 async function loadFiles() {
   const all = await backend.list();
-  files = all.filter((f) => !isTasksFile(f.name)); // tasks.md はメモ一覧に出さず、タスクの画面で扱う
+  files = all.filter((f) => !isTasksFile(f.name) && f.name !== TAGS_FILE); // tasks.md と memue-tags.json はメモ一覧に出さない
   tasksRemote(all.find((f) => isTasksFile(f.name)));
+  tagsRemote(all.find((f) => f.name === TAGS_FILE));
   for (const n of [...texts.keys()]) if (!files.some((f) => f.name === n)) dropText(n);
   saveFilesCache(); renderList(); indexTexts();
   // 開いているメモが他で更新されていたら、未編集の場合に限り読み直す
@@ -363,21 +366,23 @@ function renderList() {
   const sorted = [...files].sort(SORTS[sortKey]);
   if (phone) { const i = sorted.findIndex((f) => f.name === PHONE_FILE); if (i > 0) sorted.unshift(...sorted.splice(i, 1)); } // iPhone.md をいちばん上に
   for (const f of sorted) {
-    const t = texts.get(f.name); let sub = t ? firstLine(t.text) || '（空）' : '';
+    if (!tagShown(f.name)) continue;
+    const t = texts.get(f.name), tg = tagsOf(f.name); let sub = t ? firstLine(t.text) || '（空）' : '';
     if (q) {
       const i = t ? t.text.toLowerCase().indexOf(q) : -1;
-      if (i < 0 && !f.name.toLowerCase().includes(q)) continue;
+      if (i < 0 && !f.name.toLowerCase().includes(q) && !tg.some((x) => x.toLowerCase().includes(q))) continue;
       if (i >= 0) { const s = Math.max(0, i - 30); sub = (s > 0 ? '…' : '') + t.text.slice(s, i + q.length + 50).replace(/\s+/g, ' '); }
     }
     n++;
     const li = el('li', cur && cur.name === f.name ? 'sel' : '');
     li.append(el('span', 't', bare(f.name)));
-    const s = el('span', 's'); s.append(el('span', '', sub), el('span', '', fmtDate(f.mtime))); li.append(s);
+    const s = el('span', 's'); s.append(el('span', '', sub)); if (tg.length) s.append(el('span', 'tg', tg.join('・'))); s.append(el('span', '', fmtDate(f.mtime))); li.append(s);
     li.onclick = () => { showTasks(false); openFile(f.name); document.body.classList.remove('menu'); };
     ul.append(li);
   }
   ul.scrollTop = top;
   $('count').textContent = n + ' 件 · ' + backend.label + (indexing ? '（読み込み中…）' : '');
+  renderTagSel();
 }
 $('q').oninput = renderList;
 $('sort').onchange = () => { sortKey = $('sort').value; lsSet('memue.sort', sortKey); $('list').scrollTop = 0; renderList(); };
@@ -414,7 +419,7 @@ async function openFile(name, keepScroll) {
   history.replaceState(null, '', '#' + encodeURIComponent(name));
   document.title = bare(name) + ' — Memue';
   setStatus(''); if (isPreview()) render(); else if (matchMedia('(pointer: fine)').matches) editor.focus();
-  renderList();
+  renderList(); renderTagRow();
 }
 // 見出しの「メモ」：更新がいちばん新しいメモを開く。手元の一覧ですぐ開き、裏で一覧を取り直してもっと新しいものがあれば開き直す
 async function openLatest() {
@@ -428,7 +433,7 @@ async function openLatest() {
 function closeFile() {
   cur = null; clearTimeout(saveTimer);
   $('panes').hidden = true; $('empty').hidden = false; $('title').value = ''; $('title').disabled = $('delBtn').disabled = true;
-  history.replaceState(null, '', location.pathname); document.title = 'Memue'; setStatus('');
+  history.replaceState(null, '', location.pathname); document.title = 'Memue'; setStatus(''); renderTagRow();
 }
 // 保存。成功(または保存不要)なら true
 async function save(force) {
@@ -468,8 +473,8 @@ async function flush() {
   if (await save()) return true;
   return confirm('保存できていない変更があります。破棄して移動しますか？');
 }
-addEventListener('beforeunload', (e) => { if ((cur && cur.dirty) || ops.length) { e.preventDefault(); e.returnValue = ''; } });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) return; if (cur && cur.dirty) save(); if (ops.length) saveTasks(); }); // アプリを離れる時に保存
+addEventListener('beforeunload', (e) => { if ((cur && cur.dirty) || ops.length || gOps.length) { e.preventDefault(); e.returnValue = ''; } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) return; if (cur && cur.dirty) save(); if (ops.length) saveTasks(); if (gOps.length) saveTags(); }); // アプリを離れる時に保存
 
 // ---------- 新規・改名・削除 ----------
 function validName(n) {
@@ -478,7 +483,7 @@ function validName(n) {
 }
 $('newBtn').onclick = async () => {
   if (!(await flush())) return;
-  showTasks(false);
+  showTasks(false); tagFilter = ''; // 絞り込んだままだと、作ったメモが一覧に出ない
   const d = new Date(), p = (x) => String(x).padStart(2, '0');
   const name = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.md`;
   try {
@@ -497,7 +502,8 @@ $('title').onchange = async () => {
   if (to === cur.name) return back();
   if (!(await save())) return back();
   try {
-    const r = await backend.move(cur.name, to);
+    const was = memoId(cur.name), r = await backend.move(cur.name, to);
+    if (memoId(r.name) !== was && G.memos[was]) changeTags({ k: 'move', id: was, to: memoId(r.name) });
     const t = texts.get(cur.name); dropText(cur.name);
     cur.name = r.name; cur.rev = r.rev; if (t) setText(cur.name, Object.assign({}, t, { rev: cur.rev }));
     back(); history.replaceState(null, '', '#' + encodeURIComponent(cur.name)); document.title = bare(cur.name) + ' — Memue';
@@ -506,7 +512,7 @@ $('title').onchange = async () => {
 };
 $('delBtn').onclick = async () => {
   if (!cur || !confirm('「' + cur.name + '」を削除しますか？\n（Dropbox の「削除したファイル」から一定期間は復元できます）')) return;
-  try { await backend.remove(cur.name); dropText(cur.name); closeFile(); await loadFiles(); }
+  try { await backend.remove(cur.name); if (G.memos[memoId(cur.name)]) changeTags({ k: 'drop', id: memoId(cur.name) }); dropText(cur.name); closeFile(); await loadFiles(); }
   catch (e) { alert('削除できませんでした: ' + e.message); }
 };
 
@@ -561,6 +567,7 @@ async function startPhone(wantTasks) {
   for (const [k, v] of await idb.all('texts')) texts.set(k, v);
   renderList();
   loadTasks().catch((e) => setStatus('タスクを読めません: ' + e.message, true));
+  loadTags().catch(() => {});
   await phoneSync();
   if (!matchMedia('(max-width: 760px)').matches) loadFiles().catch(() => {}); // 一覧が常に出ている幅のとき
   setInterval(() => { if (!document.hidden) phoneSync(); }, 30000);
@@ -578,6 +585,7 @@ function openPhone() {
   document.title = 'iPhone — Memue';
   setStatus(pd.dirty ? '端末に保存' : '');
   if (files.length) renderList();
+  renderTagRow();
 }
 function phoneInput() { // 打つたびには何もしない。止まったら端末へ、もう少し止まったら Dropbox へ
   pd.text = editor.get(); pd.dirty = true;
@@ -898,12 +906,203 @@ $('boardDel').onclick = () => {
 $('tasksBtn').onclick = () => showTasks(true);
 $('memoBtn').onclick = () => { showTasks(false); if (!phone) openLatest(); else if (!cur) openPhone(); };
 
+// ---------- タグ（本文を読んで自動で付ける。手直しとタグの言葉は memue-tags.json に保存） ----------
+// 付けるのはこの端末の中だけで行い、メモの内容はどこにも送らない。メモの本文には何も書き足さない。
+// memue-tags.json：{ tags: [{ name, words: [...] }], memos: { メモのid: { add: [...], del: [...] } } }
+//   words のどれかが題や本文にあると、そのタグが付く。memos は手で足した・外したタグで、自動の結果より優先する。
+// .md でないので、QuickMemo（AHK）や以前の版の一覧には出ない。
+// 2台で同時に変えたときは、tasks.md と同じく、こちらの操作だけを最新の内容に当て直す。
+const TAGS_FILE = 'memue-tags.json';
+const GCACHE = 'memue.tags.cache', GAUTO = 'memue.tags.auto'; // memue-tags.json の写し / 自動で付けた結果の写し
+const DEFAULT_TAGS = [
+  { name: '授業', words: ['授業', '授業案', '演習', '受講', '履修', '期末'] },
+  { name: '論文', words: ['論文', '先行研究', '脚注', '査読', '要旨', '学会'] },
+  { name: '読書', words: ['読んだ', '読了', '図書', 'ISBN'] },
+  { name: '連絡', words: ['お疲れさまです', 'お世話になって', 'ご連絡', 'よろしくお願い'] },
+  { name: 'やること', words: ['[ ]', '今日中に', '忘れない'] },
+];
+let G = { tags: DEFAULT_TAGS, memos: {} }, gRev = null, gOps = [], gTimer = null, gSaving = null, gLoaded = false, gBad = false;
+let gVer = '', gAuto = {}, gBusy = false; // gAuto: メモの名前 -> { r: rev, a: [タグ] }。gVer（言葉の版）が変わったら付け直す
+let tagFilter = ''; // '' すべて / '-none' タグなし / '=名前'
+try { const c = JSON.parse(lsGet(GAUTO) || 'null'); if (c) { gVer = c.v; gAuto = c.a; } } catch {}
+
+const normText = (s) => String(s || '').normalize('NFKC').toLowerCase();
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const wordRe = new Map();
+function countWord(hay, w) { // 英字の語は、ほかの単語の一部に当たらないように前後を見る（5字以上は語尾の変化を許す）
+  let re = wordRe.get(w);
+  if (!re) {
+    const n = normText(w), a = /^[\p{Script=Latin}\d]/u.test(n) ? '(?<![\\p{Script=Latin}\\d])' : '', z = /^[a-z\d]{1,4}$/.test(n) ? '(?![\\p{Script=Latin}\\d])' : '';
+    re = new RegExp(a + reEsc(n) + z, 'gu'); wordRe.set(w, re);
+  }
+  const m = hay.match(re); return m ? m.length : 0;
+}
+// 題と本文から、合うタグを強い順に3つまで返す。長いメモほど、多くの語がそろわないと付けない
+function autoTags(name, text, tags) {
+  const title = normText(bare(name).replace(/^\d{8}-\d{6}\s*/, '') + '\n' + firstLine(text)), body = normText(text.slice(0, 8000));
+  const need = body.length < 600 ? 1 : body.length < 3000 ? 2 : 3, hit = [];
+  for (const t of tags) {
+    let score = 0, total = 0;
+    for (const w of t.words) {
+      const n = countWord(body, w); total += n; if (n) score++;
+      if (countWord(title, w)) score += 2;
+    }
+    if (total >= 5) score++;
+    if (score >= need) hit.push([t.name, score]);
+  }
+  hit.sort((a, b) => b[1] - a[1]);
+  return hit.filter((h) => h[1] * 3 >= hit[0][1]).slice(0, 3).map((h) => h[0]); // 一番強いものに比べて弱すぎるものは落とす
+}
+const memoId = (name) => (/^\d{8}-\d{6}/.exec(name) || [bare(name)])[0]; // 題を変えても同じメモとわかるように、日時の部分で見分ける
+function tagsOf(name) {
+  const m = G.memos[memoId(name)] || {}, add = m.add || [], del = m.del || [], auto = (gAuto[name] || { a: [] }).a;
+  return G.tags.map((t) => t.name).filter((n) => add.includes(n) || (auto.includes(n) && !del.includes(n)));
+}
+async function retag() { // 変わったメモだけを付け直す。画面が止まらないように少しずつ進める
+  if (gBusy || !$('tagSel')) return; gBusy = true;
+  try {
+    const v = JSON.stringify(G.tags); let changed = v !== gVer, slice = performance.now();
+    if (changed) { gVer = v; gAuto = {}; }
+    for (const [name, d] of [...texts]) {
+      if (gAuto[name] && gAuto[name].r === d.rev) continue;
+      gAuto[name] = { r: d.rev, a: autoTags(name, d.text, G.tags) }; changed = true;
+      if (performance.now() - slice > 12) { await new Promise((r) => setTimeout(r)); slice = performance.now(); }
+      if (JSON.stringify(G.tags) !== gVer) break; // 途中で言葉が変わった
+    }
+    for (const n of Object.keys(gAuto)) if (!texts.has(n)) { delete gAuto[n]; changed = true; }
+    if (changed) { lsSet(GAUTO, JSON.stringify({ v: gVer, a: gAuto })); renderList(); renderTagRow(); }
+  } finally { gBusy = false; }
+  if (JSON.stringify(G.tags) !== gVer) retag();
+}
+
+function parseTags(text) {
+  const o = JSON.parse(text), tags = [];
+  if (!o || !Array.isArray(o.tags)) throw new Error('書式が違います');
+  for (const t of o.tags) if (t && t.name && !tags.some((x) => x.name === t.name)) tags.push({ name: String(t.name), words: (Array.isArray(t.words) ? t.words : []).map(String).filter((w) => w.trim()) });
+  return { tags, memos: o.memos && typeof o.memos === 'object' ? o.memos : {} };
+}
+const serializeTags = () => '{\n  "tags": [\n' + G.tags.map((t) => '    ' + JSON.stringify(t)).join(',\n') + '\n  ],\n  "memos": {\n'
+  + Object.keys(G.memos).sort().map((k) => '    ' + JSON.stringify(k) + ': ' + JSON.stringify(G.memos[k])).join(',\n') + '\n  }\n}\n';
+function applyTagOp(g, op) {
+  if (op.k === 'set') { // 1つのメモに足す・外す
+    if (op.on && !g.tags.some((t) => t.name === op.tag)) g.tags = [...g.tags, { name: op.tag, words: [op.tag] }];
+    const m = g.memos[op.id] || {}, rest = (a) => (a || []).filter((x) => x !== op.tag);
+    const n = { add: rest(m.add), del: rest(m.del) }; n[op.on ? 'add' : 'del'].push(op.tag); g.memos[op.id] = n;
+  } else if (op.k === 'dict') { // タグの編集。from は変える前の名前
+    const to = new Map(op.tags.filter((t) => t.from).map((t) => [t.from, t.name]));
+    g.tags = op.tags.map((t) => ({ name: t.name, words: t.words }));
+    for (const m of Object.values(g.memos)) for (const k of ['add', 'del']) if (m[k]) m[k] = m[k].map((x) => to.get(x) || x);
+  } else if (op.k === 'move' && g.memos[op.id]) { g.memos[op.to] = g.memos[op.id]; delete g.memos[op.id]; }
+  else if (op.k === 'drop') delete g.memos[op.id];
+}
+function changeTags(op) {
+  if (gBad) return alert(TAGS_FILE + ' を読めないため、変更できません。ファイルの中身を確かめてください。');
+  applyTagOp(G, op); gOps.push(op); retag(); renderList(); renderTagRow();
+  clearTimeout(gTimer); gTimer = setTimeout(saveTags, 800);
+}
+async function fetchTags() {
+  let d;
+  try { d = await backend.download(TAGS_FILE); }
+  catch (e) { if (notFound(e)) return { rev: null, g: { tags: DEFAULT_TAGS, memos: {} } }; throw e; }
+  try { const g = parseTags(d.text); gBad = false; return { rev: d.rev, g, text: d.text }; }
+  catch (e) { gBad = true; throw new Error(TAGS_FILE + ' を読めません'); } // 壊れているときは上書きしない
+}
+function useTags(r) {
+  G = r.g; gRev = r.rev; lsSet(GCACHE, r.text ? JSON.stringify({ rev: r.rev, text: r.text }) : null);
+  retag(); renderList(); renderTagRow();
+}
+async function loadTags() {
+  if (!$('tagSel')) return;
+  try { const c = JSON.parse(lsGet(GCACHE) || 'null'); if (c && !gLoaded) { G = parseTags(c.text); gRev = c.rev; renderList(); renderTagRow(); } } catch {}
+  const r = await fetchTags(); if (gOps.length) { gLoaded = true; return; } // 読む間に変えた分は、保存のときに当て直す
+  useTags(r); gLoaded = true;
+}
+async function saveTags() {
+  clearTimeout(gTimer);
+  if (gSaving) return gSaving.then(() => { if (gOps.length) return saveTags(); });
+  if (!gOps.length || !backend || gBad) return;
+  gSaving = (async () => {
+    for (let tries = 0; tries < 4; tries++) {
+      const sent = gOps.length, text = serializeTags();
+      try {
+        const m = await backend.upload(TAGS_FILE, text, gRev ? { update: gRev } : 'add', { bom: false, crlf: false });
+        gRev = m.rev; gOps = gOps.slice(sent); lsSet(GCACHE, JSON.stringify({ rev: gRev, text }));
+        if (!gOps.length) return;
+      } catch (e) {
+        try {
+          if (!isConflict(e)) throw e;
+          const r = await fetchTags(); for (const op of gOps) applyTagOp(r.g, op);
+          G = r.g; gRev = r.rev; retag(); renderList(); renderTagRow();
+        } catch (e2) { setStatus('タグを保存できません: ' + e2.message, true); gTimer = setTimeout(saveTags, 5000); return; }
+      }
+    }
+    gTimer = setTimeout(saveTags, 5000);
+  })();
+  try { await gSaving; } finally { gSaving = null; }
+}
+function tagsRemote(f) { // 一覧の更新のたびに呼ばれる
+  if (!gLoaded || gOps.length || gSaving || (f ? f.rev : null) === gRev) return;
+  fetchTags().then((r) => { if (!gOps.length && !gSaving) useTags(r); }).catch((e) => setStatus(e.message, true));
+}
+
+const tagShown = (name) => { if (!tagFilter) return true; const t = tagsOf(name); return tagFilter === '-none' ? !t.length : t.includes(tagFilter.slice(1)); };
+function renderTagSel() { // 一覧の絞り込み
+  const sel = $('tagSel'); if (!sel || document.activeElement === sel) return; // 開いている間は作り直さない
+  const cnt = new Map(); let none = 0;
+  for (const f of files) { const t = tagsOf(f.name); if (!t.length) none++; for (const x of t) cnt.set(x, (cnt.get(x) || 0) + 1); }
+  if (tagFilter[0] === '=' && !G.tags.some((t) => '=' + t.name === tagFilter)) tagFilter = '';
+  const opt = (v, s) => { const o = el('option', '', s); o.value = v; return o; };
+  sel.replaceChildren(opt('', 'すべてのタグ'), ...G.tags.map((t) => opt('=' + t.name, t.name + ' ' + (cnt.get(t.name) || 0))), opt('-none', 'タグなし ' + none), opt('!edit', 'タグを編集…'));
+  sel.value = tagFilter;
+}
+function renderTagRow() { // 開いているメモのタグ。押すと外れる
+  const row = $('tagRow'); if (!row) return;
+  row.hidden = !cur || !!cur.phone; if (row.hidden) return;
+  const id = memoId(cur.name), mine = tagsOf(cur.name);
+  const chips = mine.map((n) => { const b = el('button', '', n); b.title = '「' + n + '」を外す'; b.onclick = () => changeTags({ k: 'set', id, tag: n, on: false }); return b; });
+  const add = el('select'); add.title = 'タグを足す'; add.setAttribute('aria-label', 'タグを足す');
+  const opt = (v, s) => { const o = el('option', '', s); o.value = v; return o; };
+  add.append(opt('', '＋'), ...G.tags.filter((t) => !mine.includes(t.name)).map((t) => opt('=' + t.name, t.name)), opt('!new', '新しいタグ…'));
+  add.onchange = () => {
+    const v = add.value, tag = v === '!new' ? (prompt('新しいタグの名前') || '').replace(/\s+/g, ' ').trim() : v.slice(1);
+    add.value = ''; if (tag) changeTags({ k: 'set', id, tag, on: true });
+  };
+  row.replaceChildren(...chips, add);
+}
+function editTags() { // タグの名前と、手がかりにする言葉の編集
+  const box = $('tagRows');
+  const row = (t) => {
+    const li = el('li'), name = el('input', 'name'), words = el('textarea', 'words'), del = el('button', '', '削除');
+    name.value = t.name; name.placeholder = 'タグ'; name.dataset.from = t.name; words.value = t.words.join('、'); words.rows = 2; words.placeholder = '手がかりの言葉（、で区切る）'; words.spellcheck = false;
+    del.type = 'button'; del.onclick = () => li.remove(); li.append(name, words, del); return li;
+  };
+  box.replaceChildren(...G.tags.map(row));
+  $('tagAdd').onclick = () => { const r = row({ name: '', words: [] }); box.append(r); r.querySelector('.name').focus(); };
+  $('tagSave').onclick = () => {
+    const out = [];
+    for (const li of box.children) {
+      const name = li.querySelector('.name').value.replace(/\s+/g, ' ').trim(); if (!name) continue;
+      const words = [...new Set(li.querySelector('.words').value.split(/[、,\n]/).map((w) => w.trim()).filter(Boolean))], same = out.find((x) => x.name === name);
+      if (same) same.words = [...new Set([...same.words, ...words])]; else out.push({ name, words, from: li.querySelector('.name').dataset.from });
+    }
+    $('tagDlg').close(); changeTags({ k: 'dict', tags: out });
+  };
+  $('tagCancel').onclick = () => $('tagDlg').close();
+  $('tagDlg').showModal();
+}
+if ($('tagSel')) $('tagSel').onchange = () => {
+  const v = $('tagSel').value; $('tagSel').blur();
+  if (v === '!edit') { $('tagSel').value = tagFilter; return editTags(); }
+  tagFilter = v; $('list').scrollTop = 0; renderList();
+};
+
 // ---------- アウトライナー（別ページ。データはそのページがブラウザ内に保存） ----------
 // 移る前に、メモ・タスク・iPhone.md の書きかけを送っておく。履歴は積まない（戻るボタンで行き来がループしないように）
 $('outlinerBtn').onclick = async () => {
   if (!(await flush())) return;
   if (cur) cur.dirty = false; // 破棄を選んだ場合に、離れるときの確認を二重に出さない
   if (ops.length) await saveTasks();
+  if (gOps.length) await saveTags();
   if (phone) { writeDraft(); await phonePush(); }
   location.replace('outliner.html');
 };
