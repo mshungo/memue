@@ -46,6 +46,8 @@ body.ins #mode{color:#d97706}
 .node.hid{display:none}
 .node.done>.row>.tx{text-decoration:line-through;color:var(--dim)}
 .row.cur{background:var(--cur)}
+body.drag{user-select:none;cursor:default}
+body.drag .tx{user-select:none}
 .mk{display:none}
 .tx:focus .mk,#title:focus .mk{display:inline;color:var(--dim);font-weight:400;font-style:normal;text-decoration:none}
 body.ins .row.cur{background:none}
@@ -97,10 +99,13 @@ body.ins .row.cur{background:none}
 <p><b>Enter</b>次の項目</p>
 <p><b>Tab / Shift+Tab</b>字下げ / 戻す</p>
 <p><b>↑ / ↓</b>前後の項目</p>
-<p><b>Backspace</b>行頭で前の項目とつなぐ</p>
+<p><b>← / →</b>行の端で前後の項目へ</p>
+<p><b>Backspace / Del</b>行頭で前、行末で次とつなぐ</p>
+<p><b>Ctrl+A</b>行の文字（もう一度で全項目）</p>
 <h3>まとめて選択</h3>
 <p><b>Shift+↑ / ↓</b>選択を広げる / 縮める（子も含む）</p>
-<p><b>Ctrl+A</b>すべて選択</p>
+<p><b>Shift+クリック</b>そこまで選択（ドラッグでも）</p>
+<p><b>Ctrl+A</b>全項目（ノーマルで）</p>
 <p><b>Ctrl+C / Ctrl+X</b>箇条書きでコピー / 切り取り</p>
 <p><b>Ctrl+V</b>箇条書きを貼り付け</p>
 <p><b>Delete</b>削除</p>
@@ -108,9 +113,13 @@ body.ins .row.cur{background:none}
 <p><b>Esc</b>選択をやめる</p>
 <h3>どちらでも</h3>
 <p><b>Alt+→ / Alt+←</b>中に入る / 外に出る</p>
+<p><b>Alt+. / Alt+,</b>同上</p>
+<p><b>Ctrl+'</b>Home に戻る</p>
 <p><b>Alt+Shift+j / k</b>項目を子ごと下 / 上へ</p>
 <p><b>Alt+Shift+↑↓</b>同上</p>
-<p><b>Ctrl+↑ / ↓</b>たたむ / 開く</p>
+<p><b>Ctrl+↑ / ↓</b>たたむ / 開く（Ctrl+Space で切替）</p>
+<p><b>Alt+Shift+D</b>複製</p>
+<p><b>Ctrl+Shift+BS</b>項目を削除</p>
 <p><b>Ctrl+Enter</b>完了⇔未完了</p>
 <p><b>Ctrl+B / I / U</b>太字 / 斜体 / 下線</p>
 <p><b>Ctrl+Shift+X</b>取り消し線</p>
@@ -541,9 +550,9 @@ function del(n){
   snap();reg=JSON.stringify(n,['t','c','o','d']);
   const tgt=sib(n,1)||prev(n);drop(n);setCur(tgt,true);dirty();
 }
-function paste(n){
-  if(!reg)return;snap();
-  for(const m of [].concat(JSON.parse(reg))){
+function paste(n,src=reg){
+  if(!src)return;snap();
+  for(const m of [].concat(JSON.parse(src))){
     (function fix(x){x.i=nid();x.c=x.c||[];x.c.forEach(fix)})(m);link(m,null);
     if(n)place(m,n.p,after(n));else place(m,zoom,null);
     n=m;
@@ -574,6 +583,12 @@ function bs(n){
   }
   return false;
 }
+function fdel(n){ // 行末の Delete：次の項目をつなぐ
+  settle(n,n.tx);const m=next(n);if(!m)return false;
+  if(!n.t&&!n.c.length){snap();drop(n);focus(m,0);dirty();return true}
+  if(m.c.length)return false;
+  snap();const j=joinT(n.t,m.t);n.t=j.t;paint(n.tx,n.t);drop(m);focus(n,j.l);dirty();return true;
+}
 function zoomTo(n,sel){
   const ins=mode==='i';
   q.value='';zoom=n;render();
@@ -586,19 +601,19 @@ function zout(){if(zoom===root)return;const z=zoom;zoomTo(z.p,z)}
 /* ---------- まとめて選択 ---------- */
 // 選択は「同じ親の下の lo から hi まで」を、それぞれの子ごと含む。d は広げた向き、h は縮めるときに戻る前の範囲、ins は入力中に始めたか
 const tops=()=>sel.p.c.slice(sel.p.c.indexOf(sel.lo),sel.p.c.indexOf(sel.hi)+1).filter(n=>!n.hid);
-function selMark(){
+function selMark(still){
   for(const n of sel.on)if(n.sel){n.sel=false;upd(n)}
   sel.on=tops();for(const n of sel.on){n.sel=true;upd(n)}
-  setCur(sel.d<0?sel.lo:sel.hi,true);modeUI();
+  setCur(sel.d<0?sel.lo:sel.hi,!still);modeUI();
 }
-function selStart(lo,hi,d){
+function selStart(lo,hi,d,still){
   const ins=mode==='i';if(ins&&cur)leave(cur);
   if(sel)selClear();
-  pend='';sel={p:lo.p,lo,hi,d,h:[],ins,on:[]};selMark();
+  pend='';sel={p:lo.p,lo,hi,d,h:[],ins,on:[]};selMark(still);
 }
 function selClear(){if(!sel)return;const on=sel.on;sel=null;for(const n of on){n.sel=false;upd(n)}modeUI()}
 function selExit(n){const ins=sel.ins;selClear();if(ins)focus(n,-1);else setCur(n,true)}
-function selAll(){const a=fc(zoom);if(!a)return;const ins=sel?sel.ins:mode==='i';selStart(a,lc(zoom),1);sel.ins=ins}
+function selAll(){const a=fc(zoom);if(!a)return;const ins=sel?sel.ins:mode==='i',from=sel&&sel.from||cur;selStart(a,lc(zoom),1,true);sel.ins=ins;sel.from=from} // Esc で from に戻る
 function selExt(d){
   const s=sel;
   if(s.d===-d&&(s.h.length||s.lo!==s.hi)){ // 逆向きは縮める
@@ -677,15 +692,17 @@ function selKey(e,c){
     else if(lk==='c')copyOut(tops());
     else if(lk==='x'){copyOut(tops());selDel()}
     else if(k==='Enter')selDone();
+    else if(k==='Backspace'&&e.shiftKey)selDel();
     else h=false;
   }else if(e.altKey){
     if(e.shiftKey&&(up||e.code==='KeyK'))selMv(-1);
     else if(e.shiftKey&&(down||e.code==='KeyJ'))selMv(1);
+    else if(e.shiftKey&&e.code==='KeyD')dup();
     else h=false;
   }else if(e.shiftKey&&(up||down))selExt(up?-1:1);
   else if(up||k==='k')selExit(sel.lo);
   else if(down||k==='j')selExit(sel.hi);
-  else if(k==='Escape')selExit(cur);
+  else if(k==='Escape')selExit(sel.from&&ren(sel.from)?sel.from:cur);
   else if(k==='Delete'||k==='Backspace'||k==='d')selDel();
   else if(k==='y'){copyOut(tops());selExit(cur)}
   else if(k==='x')selDone();
@@ -696,7 +713,41 @@ function selKey(e,c){
   if(h)e.preventDefault();else selClear();
   return h;
 }
-document.addEventListener('mousedown',selClear);
+function dup(){ // 複製をすぐ下に置く
+  const ins=sel?sel.ins:mode==='i',ns=sel?tops():[cur];selClear();
+  paste(ns[ns.length-1],'['+ns.map(n=>JSON.stringify(n,['t','c','o','d'])).join()+']');
+  if(ins)focus(cur,-1);
+}
+// マウス：Shift+クリックで今の項目からそこまで、ほかの項目までドラッグしても同じ
+function selRange(a,b){ // a から b までを、共通の親の下でまとめる
+  const up=n=>{const o=[];for(;n&&n!==zoom;n=n.p)o.push(n);return o},A=up(a),B=up(b);let x=a,y=a;
+  while(A.length&&B.length){x=A.pop();y=B.pop();if(x!==y)break}
+  const c=x.p.c,f=c.indexOf(x)<=c.indexOf(y),ins=sel?sel.ins:mode==='i';
+  selStart(f?x:y,f?y:x,f?1:-1);sel.ins=ins;sel.an=a;
+  getSelection().removeAllRanges();
+}
+const rowN=t=>{const r=t.closest&&t.closest('#list .row');return r?r.lastChild._n:null};
+let drag=null,over=null;
+document.addEventListener('mousedown',e=>{
+  drag=null;const n=e.button===0?rowN(e.target):null;
+  if(n&&e.shiftKey){
+    const a=sel?sel.an||(sel.d<0?sel.hi:sel.lo):cur;
+    if(a&&ren(a)&&(sel||a!==n)){e.preventDefault();selRange(a,n);return}
+  }
+  selClear();
+  if(n&&e.target.closest('.tx'))drag=over=n;
+});
+document.addEventListener('mousemove',e=>{
+  if(!drag)return;
+  if(!(e.buttons&1)){drag=null;document.body.classList.remove('drag');return}
+  const n=rowN(e.target);if(!n||n===over)return;
+  over=n;document.body.classList.add('drag');selRange(drag,n);
+});
+document.addEventListener('mouseup',()=>{
+  if(drag&&sel)addEventListener('click',stop,true),setTimeout(()=>removeEventListener('click',stop,true)); // ドラッグの終わりをクリックと取り違えない
+  drag=null;document.body.classList.remove('drag');
+});
+const stop=e=>e.stopPropagation();
 
 /* ---------- 検索 ---------- */
 function clearF(){for(const n of flt){n.hid=false;n.so=false;upd(n)}flt=[]}
@@ -800,6 +851,11 @@ function insKey(e,n){
   else if(k==='Tab'){e.preventDefault();if(e.shiftKey)outdent(n);else indent(n)}
   else if(k==='Backspace'){const s=getSelection();if(s.isCollapsed&&s.anchorOffset===0&&getOff(n.tx)===0&&bs(n))e.preventDefault()}
   else if(e.shiftKey&&(k==='ArrowUp'||k==='ArrowDown')){const d=k==='ArrowUp'?-1:1;if(atEdge(n,d)){e.preventDefault();selStart(n,n,0)}}
+  else if((k==='ArrowLeft'||k==='ArrowRight'||k==='Delete')&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&getSelection().isCollapsed){
+    const l=k==='ArrowLeft',o=getOff(n.tx);if(o!==(l?0:n.t.length))return;
+    if(k==='Delete'){if(fdel(n))e.preventDefault();return}
+    const m=l?prev(n):next(n);if(m){e.preventDefault();focus(m,l?-1:0)}
+  }
   else if(k==='ArrowUp'&&!e.shiftKey)vert(e,n,-1);
   else if(k==='ArrowDown'&&!e.shiftKey)vert(e,n,1);
 }
@@ -870,7 +926,16 @@ document.addEventListener('keydown',e=>{
   }
   if(c){
     const lk=k.toLowerCase();
-    if(lk==='a'&&!e.shiftKey&&t!==titleEl){e.preventDefault();selAll();return}
+    if(lk==='a'&&!e.shiftKey){
+      e.preventDefault();
+      if(!isEd(t)){selAll();return}
+      const l=t.textContent.length,[a,z]=offs(t);
+      if(l&&a===0&&z===l&&t!==titleEl)selAll();else if(l)setSel(t,0,l);
+      return;
+    }
+    if(k===' '){e.preventDefault();if(cur&&ren(cur))fold(cur,!cur.o);return}
+    if(k==='Backspace'&&e.shiftKey&&t!==titleEl){e.preventDefault();if(cur&&ren(cur)){selStart(cur,cur,0);selDel()}return}
+    if(k==="'"){e.preventDefault();if(zoom!==root)zoomTo(root);return}
     if((lk==='c'||lk==='x')&&!e.shiftKey&&mode==='n'&&cur&&ren(cur)&&getSelection().isCollapsed){selStart(cur,cur,0);selKey(e,c);selClear();return}
     if(lk==='z'&&!e.shiftKey){e.preventDefault();undo(U,R);return}
     if(lk==='y'||(lk==='z'&&e.shiftKey)){e.preventDefault();undo(R,U);return}
@@ -880,8 +945,9 @@ document.addEventListener('keydown',e=>{
     if(k==='ArrowUp'||k==='ArrowDown'){e.preventDefault();if(cur&&ren(cur))fold(cur,k==='ArrowUp');return}
   }
   if(e.altKey){
-    if(k==='ArrowRight'&&!e.shiftKey){e.preventDefault();if(cur&&ren(cur))zoomTo(cur);return}
-    if(k==='ArrowLeft'&&!e.shiftKey){e.preventDefault();zout();return}
+    if(e.shiftKey&&e.code==='KeyD'){e.preventDefault();if(cur&&ren(cur))dup();return}
+    if((k==='ArrowRight'||e.code==='Period')&&!e.shiftKey){e.preventDefault();if(cur&&ren(cur))zoomTo(cur);return}
+    if((k==='ArrowLeft'||e.code==='Comma')&&!e.shiftKey){e.preventDefault();zout();return}
     if(e.shiftKey&&(k==='ArrowUp'||k==='ArrowDown'||e.code==='KeyJ'||e.code==='KeyK')){e.preventDefault();if(cur&&ren(cur))mv(cur,k==='ArrowUp'||e.code==='KeyK'?-1:1);return}
   }
   if(t===titleEl)return titleKey(e);
