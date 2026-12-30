@@ -46,6 +46,8 @@ body.ins #mode{color:#d97706}
 .node.hid{display:none}
 .node.done>.row>.tx{text-decoration:line-through;color:var(--dim)}
 .row.cur{background:var(--cur)}
+.mk{display:none}
+.tx:focus .mk,#title:focus .mk{display:inline;color:var(--dim);font-weight:400;font-style:normal;text-decoration:none}
 body.ins .row.cur{background:none}
 .node.sel{background:var(--cur);border-radius:4px}
 #help{position:fixed;inset:0;z-index:9;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center}
@@ -110,6 +112,8 @@ body.ins .row.cur{background:none}
 <p><b>Alt+Shift+↑↓</b>同上</p>
 <p><b>Ctrl+↑ / ↓</b>たたむ / 開く</p>
 <p><b>Ctrl+Enter</b>完了⇔未完了</p>
+<p><b>Ctrl+B / I / U</b>太字 / 斜体 / 下線</p>
+<p><b>Ctrl+Shift+X</b>取り消し線</p>
 <p><b>Ctrl+Z / Ctrl+Y</b>取り消し / やり直し</p>
 <p><b>Ctrl+F</b>検索</p>
 <p><b>●をクリック</b>中に入る</p>
@@ -225,12 +229,185 @@ $('cp').onclick=()=>{const o=[];(function w(n,d){for(const c of n.c){o.push('  '
 $('hb').onclick=()=>{help.hidden=false};
 help.onclick=()=>{help.hidden=true};
 
+/* ---------- 文字の装飾 ---------- */
+// 項目の文字は Markdown のまま持つ（**太字** *斜体* ~~取り消し線~~ <u>下線</u>）。画面の文字も n.t と同じで、
+// 記号は .mk に入れて、書いていないときだけ隠す。だから画面上の位置と n.t の位置はいつも一致する
+/*FMT-BEGIN*/
+const TAG={'<b>':1,'<i>':2,'<s>':4,'<u>':8},BITS=[[8,'u'],[4,'s'],[1,'b'],[2,'i']];
+const MARK=[{1:['**','**'],2:['*','*'],4:['~~','~~'],8:['<u>','</u>']},{1:['<b>','</b>'],2:['<i>','</i>'],4:['<s>','</s>'],8:['<u>','</u>']}];
+const sp=c=>c===undefined||/\s/.test(c);
+// 木にする：文字は [始, 終]、装飾は {f 種類, a 記号の始, b 中身の始, c 中身の終, d 記号の終, k 中身}
+function tree(t,lo=0,hi=t.length){
+  const out=[];let st=lo,i=lo;
+  const run=j=>{let e=j;while(e<hi&&t[e]==='*')e++;return e-j};
+  const close=(j,m)=>{ // m 個の * を閉じる場所。中にほかの装飾があってもよい
+    for(;j<hi;j++){
+      if(t[j]!=='*')continue;
+      const r=run(j);
+      if(!sp(t[j-1])){
+        if(r===m)return j;
+        if(r===3&&m<3)return j+3-m;
+      }
+      j+=r-1;
+    }
+    return -1;
+  };
+  const at=i=>{
+    if(t[i]==='*'){
+      const n=run(i);if(n>3||i+n>=hi||sp(t[i+n]))return null;
+      let m=n;
+      if(n===3){let j=i+3;while(j<hi&&(t[j]!=='*'||sp(t[j-1])))j+=t[j]==='*'?run(j):1;const r=run(j);m=r===1?2:r===2?1:3}
+      const c=close(i+m,m);return c>i+m?{f:m,a:i,b:i+m,c,d:c+m}:null;
+    }
+    let o,e,f;
+    if(t.startsWith('~~',i)){o=2;e='~~';f=4;if(sp(t[i+2]))return null}
+    else if(t[i]==='<'&&(f=TAG[t.substr(i,3)])){o=3;e='</'+t[i+1]+'>'}
+    else return null;
+    const c=t.indexOf(e,i+o+1);
+    return c<0||c+e.length>hi||(f===4&&o===2&&sp(t[c-1]))?null:{f,a:i,b:i+o,c,d:c+e.length};
+  };
+  while(i<hi){
+    const m=at(i);
+    if(m){
+      // * の数は 1=斜体 2=太字 3=両方。種類の番号は 1=太字 2=斜体 なので読み替える
+      if(t[i]==='*')m.f=m.f===1?2:m.f===2?1:3;
+      if(i>st)out.push([st,i]);
+      m.k=tree(t,m.b,m.c);out.push(m);i=st=m.d;
+    }else i+=t[i]==='*'?run(i):t[i]==='\\'?2:1;
+  }
+  if(hi>st)out.push([st,hi]);
+  return out;
+}
+const hasF=t=>/[*~<]/.test(t);
+// 記号を除いた文字 s と、1字ごとの装飾 f、もとの位置 r
+function parse(t){
+  const p={s:'',f:[],r:[]};
+  (function w(k,f){for(const x of k){if(x.k)w(x.k,f|x.f);else for(let i=x[0];i<x[1];i++){p.s+=t[i];p.f.push(f);p.r.push(i)}}})(hasF(t)?tree(t):t?[[0,t.length]]:[],0);
+  return p;
+}
+const plain=t=>hasF(t)?parse(t).s:t;
+const idx=(p,off)=>{let k=0;while(k<p.r.length&&p.r[k]<off)k++;return k};
+const aft=(p,k)=>k?p.r[k-1]+1:0;
+function build(s,f){ // 文字と装飾から Markdown に戻す
+  f=f.slice();
+  for(const [b] of BITS)for(let i=0;i<s.length;){ // 装飾の両端の空白は外す
+    if(!(f[i]&b)){i++;continue}
+    let e=i;while(e<s.length&&f[e]&b)e++;
+    for(let j=i;j<e&&sp(s[j]);j++)f[j]&=~b;
+    for(let j=e-1;j>=i&&sp(s[j]);j--)f[j]&=~b;
+    i=e;
+  }
+  const len=(i,b)=>{let e=i;while(e<s.length&&f[e]&b)e++;return e-i};
+  let o='';
+  for(const M of MARK){ // まず * で書き、読み直して同じにならないとき（装飾が半分だけ重なるなど）はタグで書く
+    const st=[];o='';
+    for(let i=0;i<=s.length;i++){
+      const w=i<s.length?f[i]:0;
+      while(st.some(b=>!(w&b)))o+=M[st.pop()][1];
+      for(const [b] of BITS.filter(([b])=>w&b&&!st.includes(b)).sort((x,y)=>len(i,y[0])-len(i,x[0]))){o+=M[b][0];st.push(b)}
+      if(i<s.length)o+=s[i];
+    }
+    const p=parse(o);
+    if(p.s===s&&p.f.every((x,i)=>x===f[i]))break;
+  }
+  return o;
+}
+const allOn=(t,b)=>{const p=parse(t);return p.f.every((f,i)=>f&b||sp(p.s[i]))};
+function setF(t,a,z,b,on){ // t の a〜z に装飾 b を付け外しする。新しい文字と、選び直す範囲を返す
+  const p=parse(t);let i=idx(p,a),j=idx(p,z);
+  while(i<j&&sp(p.s[i]))i++;while(j>i&&sp(p.s[j-1]))j--;
+  if(i>=j)return null;
+  if(on===undefined)on=p.f.slice(i,j).some((f,k)=>!(f&b)&&!sp(p.s[i+k]));
+  for(let k=i;k<j;k++)p.f[k]=on?p.f[k]|b:p.f[k]&~b;
+  const n=build(p.s,p.f),q=parse(n);
+  return q.s===p.s?{t:n,a:q.r[i],z:q.r[j-1]+1}:null;
+}
+function caretF(t,a,b){ // 何も選んでいないとき
+  const [o,c]=MARK[0][b];let inn=null,bad=false;
+  (function w(k){for(const x of k)if(x.k){if((a>x.a&&a<x.b)||(a>x.c&&a<x.d))bad=true;if(a>=x.b&&a<=x.c){if(x.f&b)inn=x;w(x.k)}}})(tree(t));
+  if(bad)return null;
+  if(inn){
+    const p=parse(t),k=idx(p,a);
+    if(k===idx(p,inn.c))return{t,a:inn.d,z:inn.d}; // 装飾の終わりにいるときは外へ出る
+    const r=setF(t,inn.b,inn.c,b,false);if(!r)return null;
+    const x=aft(parse(r.t),k);return{t:r.t,a:x,z:x};
+  }
+  if(t.slice(0,a).endsWith(o)&&t.startsWith(c,a))return{t:t.slice(0,a-o.length)+t.slice(a+c.length),a:a-o.length,z:a-o.length}; // 押したまま何も書いていない
+  return{t:t.slice(0,a)+o+c+t.slice(a),a:a+o.length,z:a+o.length};
+}
+function cutT(t,off){if(!hasF(t))return[t.slice(0,off),t.slice(off)];const p=parse(t),k=idx(p,off);return p.s.length===t.length?[t.slice(0,off),t.slice(off)]:[build(p.s.slice(0,k),p.f.slice(0,k)),build(p.s.slice(k),p.f.slice(k))]}
+function joinT(a,b){
+  const x=parse(a),y=parse(b);if(x.s.length===a.length&&y.s.length===b.length)return{t:a+b,l:a.length};
+  const t=build(x.s+y.s,x.f.concat(y.f));return{t,l:aft(parse(t),x.s.length)};
+}
+const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const rich=t=>(function w(k){return k.map(x=>x.k?BITS.reduce((h,[b,g])=>x.f&b?'<'+g+'>'+h+'</'+g+'>':h,w(x.k)):esc(t.slice(x[0],x[1]))).join('')})(tree(t));
+/*FMT-END*/
+function frag(t){
+  const mk=(a,b)=>{const e=document.createElement('span');e.className='mk';e.textContent=t.slice(a,b);return e};
+  return(function w(k){
+    const d=document.createDocumentFragment();
+    for(const x of k){
+      if(!x.k){d.append(t.slice(x[0],x[1]));continue}
+      let e=w(x.k);for(const [b,g] of BITS)if(x.f&b){const p=document.createElement(g);p.append(e);e=p}
+      d.append(mk(x.a,x.b),e,mk(x.c,x.d));
+    }
+    return d;
+  })(tree(t));
+}
+function paint(el,t){if(hasF(t))el.replaceChildren(frag(t));else el.textContent=t}
+// 打鍵のあと。装飾の形が変わったときだけ描き直す。
+// 「*Un *」のように装飾の端に空白を打った間は Markdown では装飾にならないので、画面はそのままにして（skew）、次の打鍵か離れるときに整える
+let skew=null;
+function typed(n,el){
+  n.t=el.textContent;
+  if(!hasF(n.t)&&!el.firstElementChild){skew=null;return}
+  const x=document.createElement('div');paint(x,n.t);
+  const o=getOff(el),f=getSelection().focusNode,p=f&&(f.nodeType===3?f.parentElement:f).closest('b,i,s,u'),same=x.innerHTML===el.innerHTML;
+  if(!same&&p&&el.contains(p)&&o>0&&sp(n.t[o-1])){skew=n;return}
+  if(!same&&skew===n)return settle(n,el);
+  if(o>0&&sp(n.t[o-1])&&/^[*~<]/.test(n.t.slice(o))){ // 空白まで一度に入ったとき（変換の確定など）。空白を除けば装飾になるなら、その形で見せる
+    let w=0;while(w<o&&sp(n.t[o-1-w]))w++;
+    const u=n.t.slice(0,o-w)+n.t.slice(o);let hit=false;(function v(k){for(const x of k)if(x.k){if(x.c===o-w)hit=true;v(x.k)}})(tree(u));
+    if(hit){const ws=n.t.slice(o-w,o);paint(el,u);const [c,i]=pos(el,o-w);c.insertData(i,ws);setOff(el,o);skew=n;return}
+  }
+  if(same){skew=null;return}
+  paint(el,n.t);if(document.activeElement===el)setOff(el,o);
+}
+function settle(n,el){ // 画面の装飾をもとに n.t を作り直す（端の空白は装飾の外へ出る）
+  if(skew!==n)return;skew=null;
+  const o=getOff(el);let t='',f=[],k=0,off=0;
+  const w=document.createTreeWalker(el,4);
+  for(let c=w.nextNode();c;c=w.nextNode()){
+    const m=c.parentElement.classList.contains('mk');
+    if(!m){let b=0;for(let p=c.parentElement;p!==el;p=p.parentElement)for(const [v,g] of BITS)if(p.localName===g)b|=v;t+=c.data;for(let i=0;i<c.length;i++)f.push(b);k+=Math.max(0,Math.min(c.length,o-off))}
+    off+=c.length;
+  }
+  n.t=build(t,f);paint(el,n.t);if(document.activeElement===el)setOff(el,aft(parse(n.t),k));dirty();
+}
+const fmtBit=(e,c)=>{if(!c||e.altKey)return 0;const k=e.key.toLowerCase();return e.shiftKey?(k==='x'?4:0):k==='b'?1:k==='i'?2:k==='u'?8:0};
+function fmtEd(n,el,b){ // 入力中：選んだ文字だけ
+  if(skew===n){
+    const p=getSelection().focusNode.parentElement.closest(BITS.find(x=>x[0]===b)[1]);settle(n,el);
+    if(p&&getSelection().isCollapsed)return; // 空白のあとで装飾をやめるとき。整えた時点で外に出ている
+  }
+  const [a,z]=offs(el),r=a===z?caretF(n.t,a,b):setF(n.t,a,z,b);if(!r)return;
+  if(r.t!==n.t){lastT=null;recT(n);lastT=null;n.t=r.t;paint(el,n.t);dirty()}
+  setSel(el,r.a,r.z);
+}
+function fmtAll(ns,b){ // 項目ごと
+  ns=ns.filter(n=>n.t.trim());if(!ns.length)return;
+  snap();const on=!ns.every(n=>allOn(n.t,b));
+  for(const n of ns){const r=setF(n.t,0,n.t.length,b,on);if(r){n.t=r.t;if(ren(n))paint(n.tx,n.t)}}
+  dirty();
+}
+
 /* ---------- 描画（打鍵では呼ばない） ---------- */
 const ren=n=>n.g===GEN&&n!==zoom;
 function upd(n){if(!ren(n))return;n.el.className='node'+(n.c.length?' has':'')+(n.o?' col':'')+(n.d?' done':'')+(n.so?' sopen':'')+(n.hid?' hid':'')+(n.sel?' sel':'')}
 function mkEl(n){
   const el=tpl.cloneNode(true),row=el.firstChild,tx=row.lastChild;
-  if(n.t)tx.textContent=n.t;
+  if(n.t)paint(tx,n.t);
   row.firstChild._n=row.children[1]._n=tx._n=n;
   n.el=el;n.row=row;n.tx=tx;n.ch=el.lastChild;n.g=GEN;n.kr=0;n.hid=false;n.so=false;
   upd(n);
@@ -240,14 +417,14 @@ function mkEl(n){
 function kids(n){if(n.kr===GEN)return;n.kr=GEN;const f=document.createDocumentFragment();for(const c of n.c)f.appendChild(mkEl(c));n.ch.appendChild(f)}
 const isEd=t=>!!t&&(t===titleEl||(t.classList&&t.classList.contains('tx')));
 function render(){
-  selClear();GEN++;list.textContent='';flt=[];
+  selClear();skew=null;GEN++;list.textContent='';flt=[];
   zoom.ch=list;zoom.kr=0;kids(zoom);
   crumb.textContent='';
   if(zoom===root)titleEl.hidden=true;
   else{
-    titleEl.hidden=false;titleEl.textContent=zoom.t;
+    titleEl.hidden=false;paint(titleEl,zoom.t);
     const path=[];for(let a=zoom.p;a;a=a.p)path.unshift(a);
-    for(const a of path){const s=document.createElement('span');s.textContent=a===root?'Home':(a.t||'（無題）').slice(0,24);s._n=a;crumb.append(s,' › ')}
+    for(const a of path){const s=document.createElement('span');s.textContent=a===root?'Home':(plain(a.t)||'（無題）').slice(0,24);s._n=a;crumb.append(s,' › ')}
   }
   try{localStorage.setItem(ZKEY,zoom.i)}catch(e){}
   if(!isEd(document.activeElement))setMode('n');
@@ -267,20 +444,17 @@ function getOff(tx){
   const p=document.createRange();p.selectNodeContents(tx);p.setEnd(r.startContainer,r.startOffset);
   return p.toString().length;
 }
-function setOff(tx,off){
+function offs(tx){const a=getOff(tx),s=getSelection();return[a,a+(s.rangeCount?s.getRangeAt(0).toString().length:0)]}
+function pos(tx,off){
+  if(off>=0){const w=document.createTreeWalker(tx,4);for(let c=w.nextNode();c;c=w.nextNode()){if(off<=c.length)return[c,off];off-=c.length}}
+  return[tx,tx.childNodes.length];
+}
+function setSel(tx,a,z){
   const s=getSelection(),r=document.createRange();
-  if(off<0){r.selectNodeContents(tx);r.collapse(false)}
-  else{
-    let done=false;
-    for(let c=tx.firstChild;c;c=c.nextSibling){
-      if(c.nodeType!==3)continue;
-      if(off<=c.length){r.setStart(c,off);done=true;break}
-      off-=c.length;
-    }
-    if(!done){r.selectNodeContents(tx);r.collapse(false)}else r.collapse(true);
-  }
+  r.setStart(...pos(tx,a));r.setEnd(...pos(tx,z));
   s.removeAllRanges();s.addRange(r);
 }
+const setOff=(tx,off)=>setSel(tx,off,off);
 function focus(n,off){if(!ren(n))reveal(n);n.tx.focus();setOff(n.tx,off)}
 function reveal(n){
   let a=n;while(a&&a!==zoom)a=a.p;
@@ -314,8 +488,8 @@ function undo(A,B){
   else{
     const n=ids.get(e.i);if(!n)return;
     B.push({i:n.i,t:n.t});n.t=e.t;
-    if(n===zoom)titleEl.textContent=n.t;
-    else{if(!ren(n))reveal(n);n.tx.textContent=n.t;if(mode==='i')focus(n,-1);else setCur(n,true)}
+    if(n===zoom)paint(titleEl,n.t);
+    else{if(!ren(n))reveal(n);paint(n.tx,n.t);if(mode==='i')focus(n,-1);else setCur(n,true)}
   }
   dirty();
 }
@@ -379,22 +553,24 @@ function paste(n){
 function enter(n){
   const s=getSelection();
   if(!s.isCollapsed)document.execCommand('delete');
+  settle(n,n.tx);
   const off=getOff(n.tx),t=n.t;
   snap();
   if(off===0&&t.length){place(mk(),n.p,n);dirty();return}
-  const m=mk(t.slice(off));
-  if(off<t.length){n.t=t.slice(0,off);n.tx.textContent=n.t}
+  const [l,r]=cutT(t,off),m=mk(r);
+  if(off<t.length){n.t=l;paint(n.tx,l)}
   if(open(n))place(m,n,n.c[0]);else place(m,n.p,after(n));
   focus(m,0);dirty();
 }
 function bs(n){
+  settle(n,n.tx);
   const pv=prev(n);
   if(!n.t&&!n.c.length){
     const tgt=pv||next(n);if(!tgt)return false;
     snap();drop(n);focus(tgt,pv?-1:0);dirty();return true;
   }
   if(pv&&!n.c.length){
-    snap();const l=pv.t.length;pv.t+=n.t;pv.tx.textContent=pv.t;drop(n);focus(pv,l);dirty();return true;
+    snap();const j=joinT(pv.t,n.t);pv.t=j.t;paint(pv.tx,pv.t);drop(n);focus(pv,j.l);dirty();return true;
   }
   return false;
 }
@@ -444,14 +620,22 @@ function selExt(d){
 // コピー：文字だけの貼り付け先には「- 」の箇条書き、Word や Google ドキュメントには本物の箇条書きを渡す
 let clip=null;
 const vis=n=>({t:n.t,d:n.d,c:n.c.filter(c=>!c.hid).map(vis)});
-const esc=t=>t.replace(/\r?\n/g,' ').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-const toHtml=a=>'<ul>'+a.map(n=>'<li>'+(n.d?'<s>'+esc(n.t)+'</s>':esc(n.t))+(n.c.length?toHtml(n.c):'')+'</li>').join('')+'</ul>';
+const toHtml=a=>'<ul>'+a.map(n=>'<li>'+(n.d?'<s>'+rich(n.t.replace(/\r?\n/g,' '))+'</s>':rich(n.t.replace(/\r?\n/g,' ')))+(n.c.length?toHtml(n.c):'')+'</li>').join('')+'</ul>';
 document.addEventListener('copy',e=>{
-  const ns=clip||(sel&&tops());if(!ns)return;
+  const ns=clip||(sel&&tops());if(!ns)return partCopy(e);
   const a=ns.map(vis);
   e.clipboardData.setData('text/plain',toMd({c:a}).replace(/\n$/,''));e.clipboardData.setData('text/html',toHtml(a));
   e.preventDefault();
 });
+// 項目の中の文字だけをコピー。記号は文字のほうにだけ入れ、Word などには装飾で渡す
+function partCopy(e){
+  const el=e.target.closest?e.target.closest('.tx,#title'):null,n=el&&(el===titleEl?zoom:el._n);
+  if(!n||!hasF(n.t))return false;
+  const [a,z]=offs(el),p=parse(n.t),i=idx(p,a),j=idx(p,z);if(a===z)return false;
+  e.clipboardData.setData('text/plain',n.t.slice(a,z));e.clipboardData.setData('text/html',rich(build(p.s.slice(i,j),p.f.slice(i,j))));
+  e.preventDefault();return true;
+}
+document.addEventListener('cut',e=>{if(partCopy(e))document.execCommand('delete')});
 function copyOut(ns){
   reg='['+ns.map(n=>JSON.stringify(n,['t','c','o','d'])).join()+']';
   clip=ns;let ok=false;try{ok=document.execCommand('copy')}catch(e){}clip=null;
@@ -486,8 +670,9 @@ function selKey(e,c){
   const k=e.key,lk=k.toLowerCase(),up=k==='ArrowUp',down=k==='ArrowDown';
   if(['Shift','Control','Alt','Meta','CapsLock'].includes(k))return true;
   if(c&&lk==='v')return true; // 貼り付けは paste イベントで受ける
-  let h=true;
-  if(c){
+  let h=true;const fb=fmtBit(e,c);
+  if(fb){const a=[];(function w(ns){for(const n of ns)if(!n.hid){a.push(n);w(n.c)}})(tops());fmtAll(a,fb)}
+  else if(c){
     if(lk==='a')selAll();
     else if(lk==='c')copyOut(tops());
     else if(lk==='x'){copyOut(tops());selDel()}
@@ -517,7 +702,7 @@ document.addEventListener('mousedown',selClear);
 function clearF(){for(const n of flt){n.hid=false;n.so=false;upd(n)}flt=[]}
 function filter(s){
   clearF();s=s.trim().toLowerCase();if(!s)return;
-  const mark=n=>{let sub=false;for(const c of n.c)if(mark(c))sub=true;n._m=n.t.toLowerCase().includes(s);n._s=sub;return n._m||sub};
+  const mark=n=>{let sub=false;for(const c of n.c)if(mark(c))sub=true;n._m=plain(n.t).toLowerCase().includes(s);n._s=sub;return n._m||sub};
   mark(zoom);
   const app=n=>{for(const c of n.c){
     if(!(c._m||c._s)){c.hid=true;flt.push(c);upd(c);continue}
@@ -533,14 +718,16 @@ function qKey(e){
 }
 
 /* ---------- 入力（打鍵ごとの処理はここだけ） ---------- */
-list.addEventListener('input',e=>{const n=e.target._n;if(n){n.t=e.target.textContent;dirty()}});
+list.addEventListener('input',e=>{const n=e.target._n;if(n){dirty();if(e.isComposing)n.t=e.target.textContent;else typed(n,e.target)}});
+list.addEventListener('compositionend',e=>{const n=e.target._n;if(n)typed(n,e.target)});
 list.addEventListener('beforeinput',e=>{const n=e.target._n;if(n&&!e.isComposing)recT(n)});
 list.addEventListener('compositionstart',e=>{const n=e.target._n;if(n)recT(n)});
-titleEl.addEventListener('input',()=>{zoom.t=titleEl.textContent;dirty()});
+titleEl.addEventListener('input',e=>{dirty();if(e.isComposing)zoom.t=titleEl.textContent;else typed(zoom,titleEl)});
+titleEl.addEventListener('compositionend',()=>typed(zoom,titleEl));
 titleEl.addEventListener('beforeinput',e=>{if(!e.isComposing)recT(zoom)});
 titleEl.addEventListener('compositionstart',()=>recT(zoom));
 document.addEventListener('focusin',e=>{const t=e.target;if(t.classList.contains('tx')){selClear();setCur(t._n);setMode('i')}else if(t===titleEl)setMode('i')});
-document.addEventListener('focusout',e=>{if(!isEd(e.relatedTarget))setMode('n')});
+document.addEventListener('focusout',e=>{if(skew&&isEd(e.target))settle(skew,e.target);if(!isEd(e.relatedTarget))setMode('n')});
 
 document.addEventListener('paste',e=>{
   if(e.target===q||e.target===titleEl)return;
@@ -557,7 +744,7 @@ document.addEventListener('paste',e=>{
     const lv=ws.length;ws.push(w);
     let x;
     const dn=/^\[([ xX])\] (.*)$/.exec(m[2]),tt=dn?dn[2]:m[2],dv=!!dn&&dn[1]!==' ';
-    if(first&&!n.t&&!n.c.length){n.t=tt;n.tx.textContent=n.t;x=n;if(dv){n.d=true;upd(n)}}
+    if(first&&!n.t&&!n.c.length){n.t=tt;paint(n.tx,n.t);x=n;if(dv){n.d=true;upd(n)}}
     else{x=mk(tt);if(dv)x.d=true;if(lv===0)place(x,top.p,after(top));else place(x,st[lv-1],null)}
     if(lv===0)top=x;
     st[lv]=x;st.length=lv+1;first=false;last=x;
@@ -675,6 +862,12 @@ document.addEventListener('keydown',e=>{
   if(!help.hidden){help.hidden=true;if(k==='Escape'||k==='?'){e.preventDefault();return}}
   if(t===q){if(!c)return qKey(e);if(k!=='z'&&k!=='y')return}
   if(sel&&selKey(e,c))return;
+  const fb=fmtBit(e,c);
+  if(fb){
+    e.preventDefault();
+    if(t===titleEl)fmtEd(zoom,t,fb);else if(mode==='i'&&t._n)fmtEd(t._n,t,fb);else if(cur&&ren(cur))fmtAll([cur],fb);
+    return;
+  }
   if(c){
     const lk=k.toLowerCase();
     if(lk==='a'&&!e.shiftKey&&t!==titleEl){e.preventDefault();selAll();return}
