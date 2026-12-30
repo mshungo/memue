@@ -47,6 +47,7 @@ body.ins #mode{color:#d97706}
 .node.done>.row>.tx{text-decoration:line-through;color:var(--dim)}
 .row.cur{background:var(--cur)}
 body.ins .row.cur{background:none}
+.node.sel{background:var(--cur);border-radius:4px}
 #help{position:fixed;inset:0;z-index:9;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center}
 #help[hidden]{display:none}
 #help div{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:16px 24px;max-height:90vh;overflow:auto;font-size:13px;line-height:22px;columns:2;column-gap:32px;width:min(760px,94vw)}
@@ -95,6 +96,14 @@ body.ins .row.cur{background:none}
 <p><b>Tab / Shift+Tab</b>字下げ / 戻す</p>
 <p><b>↑ / ↓</b>前後の項目</p>
 <p><b>Backspace</b>行頭で前の項目とつなぐ</p>
+<h3>まとめて選択</h3>
+<p><b>Shift+↑ / ↓</b>選択を広げる / 縮める（子も含む）</p>
+<p><b>Ctrl+A</b>すべて選択</p>
+<p><b>Ctrl+C / Ctrl+X</b>箇条書きでコピー / 切り取り</p>
+<p><b>Ctrl+V</b>箇条書きを貼り付け</p>
+<p><b>Delete</b>削除</p>
+<p><b>Tab / Shift+Tab</b>字下げ / 戻す</p>
+<p><b>Esc</b>選択をやめる</p>
 <h3>どちらでも</h3>
 <p><b>Alt+→ / Alt+←</b>中に入る / 外に出る</p>
 <p><b>Alt+Shift+j / k</b>項目を子ごと下 / 上へ</p>
@@ -113,7 +122,7 @@ const KEY='outliner.data',ZKEY='outliner.zoom',LH=24,FIELDS=['i','t','c','o','d'
 const $=id=>document.getElementById(id);
 const list=$('list'),main=$('main'),titleEl=$('title'),crumb=$('crumb'),modeEl=$('mode'),q=$('q'),fileBtn=$('file'),help=$('help');
 const tpl=$('tpl').content.firstChild;
-let root,zoom,cur=null,mode='n',GEN=1,seq=0,flt=[],reg='';
+let root,zoom,cur=null,sel=null,mode='n',GEN=1,seq=0,flt=[],reg='';
 const ids=new Map();
 
 /* ---------- データ ---------- */
@@ -218,7 +227,7 @@ help.onclick=()=>{help.hidden=true};
 
 /* ---------- 描画（打鍵では呼ばない） ---------- */
 const ren=n=>n.g===GEN&&n!==zoom;
-function upd(n){if(!ren(n))return;n.el.className='node'+(n.c.length?' has':'')+(n.o?' col':'')+(n.d?' done':'')+(n.so?' sopen':'')+(n.hid?' hid':'')}
+function upd(n){if(!ren(n))return;n.el.className='node'+(n.c.length?' has':'')+(n.o?' col':'')+(n.d?' done':'')+(n.so?' sopen':'')+(n.hid?' hid':'')+(n.sel?' sel':'')}
 function mkEl(n){
   const el=tpl.cloneNode(true),row=el.firstChild,tx=row.lastChild;
   if(n.t)tx.textContent=n.t;
@@ -231,7 +240,7 @@ function mkEl(n){
 function kids(n){if(n.kr===GEN)return;n.kr=GEN;const f=document.createDocumentFragment();for(const c of n.c)f.appendChild(mkEl(c));n.ch.appendChild(f)}
 const isEd=t=>!!t&&(t===titleEl||(t.classList&&t.classList.contains('tx')));
 function render(){
-  GEN++;list.textContent='';flt=[];
+  selClear();GEN++;list.textContent='';flt=[];
   zoom.ch=list;zoom.kr=0;kids(zoom);
   crumb.textContent='';
   if(zoom===root)titleEl.hidden=true;
@@ -243,7 +252,8 @@ function render(){
   try{localStorage.setItem(ZKEY,zoom.i)}catch(e){}
   if(!isEd(document.activeElement))setMode('n');
 }
-function setMode(m){if(mode===m)return;mode=m;modeEl.textContent=m==='i'?'INSERT':'NORMAL';document.body.classList.toggle('ins',m==='i')}
+function modeUI(){modeEl.textContent=sel?'SELECT':mode==='i'?'INSERT':'NORMAL'}
+function setMode(m){if(mode===m)return;mode=m;modeUI();document.body.classList.toggle('ins',m==='i')}
 function setCur(n,scroll){
   if(cur&&cur.row)cur.row.classList.remove('cur');
   cur=n||null;
@@ -359,9 +369,12 @@ function del(n){
 }
 function paste(n){
   if(!reg)return;snap();
-  const m=JSON.parse(reg);(function fix(x){x.i=nid();x.c=x.c||[];x.c.forEach(fix)})(m);link(m,null);
-  if(n)place(m,n.p,after(n));else place(m,zoom,null);
-  setCur(m,true);dirty();
+  for(const m of [].concat(JSON.parse(reg))){
+    (function fix(x){x.i=nid();x.c=x.c||[];x.c.forEach(fix)})(m);link(m,null);
+    if(n)place(m,n.p,after(n));else place(m,zoom,null);
+    n=m;
+  }
+  setCur(n,true);dirty();
 }
 function enter(n){
   const s=getSelection();
@@ -394,6 +407,112 @@ function zoomTo(n,sel){
 }
 function zout(){if(zoom===root)return;const z=zoom;zoomTo(z.p,z)}
 
+/* ---------- まとめて選択 ---------- */
+// 選択は「同じ親の下の lo から hi まで」を、それぞれの子ごと含む。d は広げた向き、h は縮めるときに戻る前の範囲、ins は入力中に始めたか
+const tops=()=>sel.p.c.slice(sel.p.c.indexOf(sel.lo),sel.p.c.indexOf(sel.hi)+1).filter(n=>!n.hid);
+function selMark(){
+  for(const n of sel.on)if(n.sel){n.sel=false;upd(n)}
+  sel.on=tops();for(const n of sel.on){n.sel=true;upd(n)}
+  setCur(sel.d<0?sel.lo:sel.hi,true);modeUI();
+}
+function selStart(lo,hi,d){
+  const ins=mode==='i';if(ins&&cur)leave(cur);
+  if(sel)selClear();
+  pend='';sel={p:lo.p,lo,hi,d,h:[],ins,on:[]};selMark();
+}
+function selClear(){if(!sel)return;const on=sel.on;sel=null;for(const n of on){n.sel=false;upd(n)}modeUI()}
+function selExit(n){const ins=sel.ins;selClear();if(ins)focus(n,-1);else setCur(n,true)}
+function selAll(){const a=fc(zoom);if(!a)return;const ins=sel?sel.ins:mode==='i';selStart(a,lc(zoom),1);sel.ins=ins}
+function selExt(d){
+  const s=sel;
+  if(s.d===-d&&(s.h.length||s.lo!==s.hi)){ // 逆向きは縮める
+    if(s.h.length)[s.p,s.lo,s.hi]=s.h.pop();
+    else if(d>0)s.lo=sib(s.lo,1);else s.hi=sib(s.hi,-1);
+    return selMark();
+  }
+  const was=[s.p,s.lo,s.hi],m=sib(d>0?s.hi:s.lo,d);
+  if(m){if(d>0)s.hi=m;else s.lo=m}
+  else if(d<0){if(s.p===zoom)return;s.lo=s.hi=s.p;s.p=s.p.p} // いちばん上の子の上は親
+  else{ // いちばん下の子の下は、親とその次の項目
+    let a=s.p;while(a!==zoom&&!sib(a,1))a=a.p;
+    if(a===zoom)return;
+    s.lo=a;s.hi=sib(a,1);s.p=a.p;
+  }
+  if(s.d!==d)s.h=[];
+  s.d=d;s.h.push(was);selMark();
+}
+// コピー：文字だけの貼り付け先には「- 」の箇条書き、Word や Google ドキュメントには本物の箇条書きを渡す
+let clip=null;
+const vis=n=>({t:n.t,d:n.d,c:n.c.filter(c=>!c.hid).map(vis)});
+const esc=t=>t.replace(/\r?\n/g,' ').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const toHtml=a=>'<ul>'+a.map(n=>'<li>'+(n.d?'<s>'+esc(n.t)+'</s>':esc(n.t))+(n.c.length?toHtml(n.c):'')+'</li>').join('')+'</ul>';
+document.addEventListener('copy',e=>{
+  const ns=clip||(sel&&tops());if(!ns)return;
+  const a=ns.map(vis);
+  e.clipboardData.setData('text/plain',toMd({c:a}).replace(/\n$/,''));e.clipboardData.setData('text/html',toHtml(a));
+  e.preventDefault();
+});
+function copyOut(ns){
+  reg='['+ns.map(n=>JSON.stringify(n,['t','c','o','d'])).join()+']';
+  clip=ns;let ok=false;try{ok=document.execCommand('copy')}catch(e){}clip=null;
+  if(!ok&&navigator.clipboard)navigator.clipboard.writeText(toMd({c:ns.map(vis)}).replace(/\n$/,'')).catch(()=>{});
+  modeEl.textContent='COPIED';setTimeout(modeUI,900);
+}
+function selDel(){
+  snap();const ns=tops(),ins=sel.ins,tgt=sib(sel.hi,1)||prev(sel.lo);
+  reg='['+ns.map(n=>JSON.stringify(n,['t','c','o','d'])).join()+']';
+  selClear();for(const n of ns)drop(n);
+  if(ins){if(tgt)focus(tgt,-1);else{const m=mk();place(m,zoom,null);focus(m,0)}}
+  else setCur(tgt,true);
+  dirty();
+}
+function selIndent(){
+  const a=sel.p.c,p=a[a.indexOf(sel.lo)-1];if(!p)return;
+  snap();p.o=false;for(const n of tops())place(n,p,null);
+  sel.p=p;sel.h=[];selMark();dirty();
+}
+function selOutdent(){
+  const p=sel.p;if(p===zoom)return;
+  snap();const ref=after(p);for(const n of tops())place(n,p.p,ref);
+  sel.p=p.p;sel.h=[];selMark();dirty();
+}
+function selMv(d){
+  const s=sib(d>0?sel.hi:sel.lo,d);if(!s)return;
+  snap();place(s,sel.p,d>0?sel.lo:after(sel.hi));sel.h=[];selMark();dirty();
+}
+function selDone(){snap();const ns=tops(),v=!ns.every(n=>n.d);for(const n of ns){n.d=v;upd(n)}dirty()}
+// 選択中のキー。扱ったら true。それ以外のキーは選択をやめて、ふだんの動きに任せる
+function selKey(e,c){
+  const k=e.key,lk=k.toLowerCase(),up=k==='ArrowUp',down=k==='ArrowDown';
+  if(['Shift','Control','Alt','Meta','CapsLock'].includes(k))return true;
+  if(c&&lk==='v')return true; // 貼り付けは paste イベントで受ける
+  let h=true;
+  if(c){
+    if(lk==='a')selAll();
+    else if(lk==='c')copyOut(tops());
+    else if(lk==='x'){copyOut(tops());selDel()}
+    else if(k==='Enter')selDone();
+    else h=false;
+  }else if(e.altKey){
+    if(e.shiftKey&&(up||e.code==='KeyK'))selMv(-1);
+    else if(e.shiftKey&&(down||e.code==='KeyJ'))selMv(1);
+    else h=false;
+  }else if(e.shiftKey&&(up||down))selExt(up?-1:1);
+  else if(up||k==='k')selExit(sel.lo);
+  else if(down||k==='j')selExit(sel.hi);
+  else if(k==='Escape')selExit(cur);
+  else if(k==='Delete'||k==='Backspace'||k==='d')selDel();
+  else if(k==='y'){copyOut(tops());selExit(cur)}
+  else if(k==='x')selDone();
+  else if(k==='J'||k==='K')selMv(k==='J'?1:-1);
+  else if(k==='>'||(k==='Tab'&&!e.shiftKey))selIndent();
+  else if(k==='<'||k==='Tab')selOutdent();
+  else h=false;
+  if(h)e.preventDefault();else selClear();
+  return h;
+}
+document.addEventListener('mousedown',selClear);
+
 /* ---------- 検索 ---------- */
 function clearF(){for(const n of flt){n.hid=false;n.so=false;upd(n)}flt=[]}
 function filter(s){
@@ -420,14 +539,16 @@ list.addEventListener('compositionstart',e=>{const n=e.target._n;if(n)recT(n)});
 titleEl.addEventListener('input',()=>{zoom.t=titleEl.textContent;dirty()});
 titleEl.addEventListener('beforeinput',e=>{if(!e.isComposing)recT(zoom)});
 titleEl.addEventListener('compositionstart',()=>recT(zoom));
-document.addEventListener('focusin',e=>{const t=e.target;if(t.classList.contains('tx')){setCur(t._n);setMode('i')}else if(t===titleEl)setMode('i')});
+document.addEventListener('focusin',e=>{const t=e.target;if(t.classList.contains('tx')){selClear();setCur(t._n);setMode('i')}else if(t===titleEl)setMode('i')});
 document.addEventListener('focusout',e=>{if(!isEd(e.relatedTarget))setMode('n')});
 
-list.addEventListener('paste',e=>{
-  const n=e.target._n;if(!n)return;
+document.addEventListener('paste',e=>{
+  if(e.target===q||e.target===titleEl)return;
+  const ins=mode==='i',n=ins?e.target._n:sel?sel.hi:cur&&ren(cur)?cur:lc(zoom);if(!n)return;
   const s=e.clipboardData.getData('text/plain');
-  if(!/\n/.test(s.trim())){if(/\n/.test(s)){e.preventDefault();document.execCommand('insertText',false,s.trim())}return}
-  e.preventDefault();snap();
+  if(!s.trim())return;
+  if(ins&&!/\n/.test(s.trim())&&!/^\s*- /.test(s)){if(/\n/.test(s)){e.preventDefault();document.execCommand('insertText',false,s.trim())}return}
+  e.preventDefault();selClear();snap();
   const ws=[],st=[];let top=n,first=true,last=n;
   for(const l of s.split(/\r?\n/)){
     if(!l.trim())continue;
@@ -435,12 +556,13 @@ list.addEventListener('paste',e=>{
     while(ws.length&&ws[ws.length-1]>=w)ws.pop();
     const lv=ws.length;ws.push(w);
     let x;
-    if(first&&!n.t&&!n.c.length){n.t=m[2];n.tx.textContent=n.t;x=n}
-    else{x=mk(m[2]);if(lv===0)place(x,top.p,after(top));else place(x,st[lv-1],null)}
+    const dn=/^\[([ xX])\] (.*)$/.exec(m[2]),tt=dn?dn[2]:m[2],dv=!!dn&&dn[1]!==' ';
+    if(first&&!n.t&&!n.c.length){n.t=tt;n.tx.textContent=n.t;x=n;if(dv){n.d=true;upd(n)}}
+    else{x=mk(tt);if(dv)x.d=true;if(lv===0)place(x,top.p,after(top));else place(x,st[lv-1],null)}
     if(lv===0)top=x;
     st[lv]=x;st.length=lv+1;first=false;last=x;
   }
-  focus(last,-1);dirty();
+  if(ins)focus(last,-1);else setCur(last,true);dirty();
 });
 
 /* ---------- マウス ---------- */
@@ -474,6 +596,13 @@ function vert(e,n,d){
   const cp=document.caretRangeFromPoint?document.caretRangeFromPoint(Math.max(x,mr.left+1),y):null;
   if(cp&&m.tx.contains(cp.startContainer)){s.removeAllRanges();s.addRange(cp)}else setOff(m.tx,-1);
 }
+// 選択の端が、項目のいちばん上（下）の行にあるか。折り返した長い項目の途中では、ふつうの文字選択にする
+function atEdge(n,d){
+  const s=getSelection();if(!s.rangeCount||!n.tx.contains(s.focusNode))return true;
+  const r=document.createRange();r.setStart(s.focusNode,s.focusOffset);
+  const tr=n.tx.getBoundingClientRect(),cr=caretRect(r);
+  return !cr||!(d<0?cr.top-tr.top>LH*.75:tr.bottom-cr.bottom>LH*.75);
+}
 function leave(n){
   n.co=getOff(n.tx);n.tx.blur();getSelection().removeAllRanges();setMode('n');setCur(n,true);
 }
@@ -483,6 +612,7 @@ function insKey(e,n){
   else if(k==='Enter'){e.preventDefault();enter(n)}
   else if(k==='Tab'){e.preventDefault();if(e.shiftKey)outdent(n);else indent(n)}
   else if(k==='Backspace'){const s=getSelection();if(s.isCollapsed&&s.anchorOffset===0&&getOff(n.tx)===0&&bs(n))e.preventDefault()}
+  else if(e.shiftKey&&(k==='ArrowUp'||k==='ArrowDown')){const d=k==='ArrowUp'?-1:1;if(atEdge(n,d)){e.preventDefault();selStart(n,n,0)}}
   else if(k==='ArrowUp'&&!e.shiftKey)vert(e,n,-1);
   else if(k==='ArrowDown'&&!e.shiftKey)vert(e,n,1);
 }
@@ -509,6 +639,7 @@ function normKey(e){
     default:h=false;
   }
   if(h){e.preventDefault();return}
+  if(n&&e.shiftKey&&(k==='ArrowUp'||k==='ArrowDown')){e.preventDefault();selStart(n,n,0);selExt(k==='ArrowUp'?-1:1);return}
   if(!n){if(k.length===1&&'oOiaIA'.includes(k)){e.preventDefault();addFirst()}return}
   h=true;
   switch(k){
@@ -543,8 +674,11 @@ document.addEventListener('keydown',e=>{
   const t=e.target,k=e.key,c=e.ctrlKey||e.metaKey;
   if(!help.hidden){help.hidden=true;if(k==='Escape'||k==='?'){e.preventDefault();return}}
   if(t===q){if(!c)return qKey(e);if(k!=='z'&&k!=='y')return}
+  if(sel&&selKey(e,c))return;
   if(c){
     const lk=k.toLowerCase();
+    if(lk==='a'&&!e.shiftKey&&t!==titleEl){e.preventDefault();selAll();return}
+    if((lk==='c'||lk==='x')&&!e.shiftKey&&mode==='n'&&cur&&ren(cur)&&getSelection().isCollapsed){selStart(cur,cur,0);selKey(e,c);selClear();return}
     if(lk==='z'&&!e.shiftKey){e.preventDefault();undo(U,R);return}
     if(lk==='y'||(lk==='z'&&e.shiftKey)){e.preventDefault();undo(R,U);return}
     if(lk==='f'){e.preventDefault();q.focus();q.select();return}
