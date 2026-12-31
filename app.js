@@ -225,7 +225,17 @@ const editor = {
   get: () => $('ed').value,
   set(text) { $('ed').value = text; $('ed').scrollTop = 0; $('ed').setSelectionRange(0, 0); },
   focus: () => $('ed').focus(),
+  // 他で変わった内容に差し替える。カーソルと見ている場所は動かさない
+  swap(text) {
+    const ed = $('ed'); if (ed.value === text) return;
+    const a = Math.min(ed.selectionStart, text.length), b = Math.min(ed.selectionEnd, text.length), top = ed.scrollTop;
+    ed.value = text; ed.setSelectionRange(a, b); ed.scrollTop = top;
+  },
 };
+let edComposing = false; // 日本語の変換中。この間は編集欄に触らない
+$('ed').addEventListener('compositionstart', () => { edComposing = true; });
+$('ed').addEventListener('compositionend', () => { edComposing = false; });
+$('ed').addEventListener('blur', () => { edComposing = false; });
 $('ed').oninput = () => {
   if (!cur) return;
   if (cur.phone) return phoneInput();
@@ -328,6 +338,7 @@ async function startApp() {
 
 // ---------- 一覧・検索 ----------
 async function loadFiles() {
+  const was = cur, wasRev = cur && cur.rev, wasSaving = !!saving;
   const all = await backend.list();
   files = all.filter((f) => !isTasksFile(f.name) && f.name !== TAGS_FILE); // tasks.md と memue-tags.json はメモ一覧に出さない
   tasksRemote(all.find((f) => isTasksFile(f.name)));
@@ -335,10 +346,23 @@ async function loadFiles() {
   for (const n of [...texts.keys()]) if (!files.some((f) => f.name === n)) dropText(n);
   saveFilesCache(); renderList(); indexTexts();
   // 開いているメモが他で更新されていたら、未編集の場合に限り読み直す
-  if (cur && !cur.dirty && !saving && !cur.phone) {
+  // 一覧を待つ間に自分で保存していたら、届いた一覧の版は古い。読み直すと打った字が消えるので、次の回に任せる
+  if (cur && cur === was && cur.rev === wasRev && !wasSaving && !cur.dirty && !saving && !cur.phone) {
     const f = files.find((x) => x.name === cur.name);
-    if (f && f.rev !== cur.rev) { const n = cur.name; cur = null; openFile(n, true); }
+    if (f && f.rev !== cur.rev) reloadOpen(f);
   }
+}
+async function reloadOpen(f) { // 開いたまま中身だけ差し替える。読んでいる間に書き始めていたら、触らない（保存のときに競合として尋ねる）
+  const t = cur, rev = cur.rev; let d = texts.get(f.name);
+  if (!d || d.rev !== f.rev) {
+    try { d = await backend.download(f.name); } catch { return; }
+    if (cur !== t || t.rev !== rev || t.dirty || saving) return;
+    setText(f.name, d);
+  }
+  if (edComposing) return;
+  t.rev = d.rev; t.bom = d.bom; t.crlf = d.crlf;
+  editor.swap(d.text); if (isPreview()) render();
+  renderList(); renderTagRow();
 }
 let indexing = false;
 async function indexTexts() { // 未取得・更新済みの本文だけをバックグラウンドで取得（6並列）
@@ -388,7 +412,7 @@ $('q').oninput = renderList;
 $('sort').onchange = () => { sortKey = $('sort').value; lsSet('memue.sort', sortKey); $('list').scrollTop = 0; renderList(); };
 
 // ---------- 開く・保存 ----------
-function setStatus(t, bad) { $('status').textContent = t; $('status').style.color = bad ? 'var(--danger)' : ''; }
+function setStatus(t, bad) { $('status').textContent = t; $('status').classList.toggle('bad', !!bad); }
 function render() {
   let src = editor.get();
   const fm = src.match(/^---\n([\s\S]*?)\n---\n?/); // YAMLフロントマターはコードとして表示
@@ -595,10 +619,7 @@ function phoneInput() { // 打つたびには何もしない。止まったら�
 function adoptPhone(text, rev, fmt) { // Dropbox 側の内容に合わせる（こちらに未送信の変更が無いときだけ呼ぶ）
   pd = { text, base: rev, dirty: false, bom: !!(fmt && fmt.bom), crlf: !!(fmt && fmt.crlf) }; writeDraft();
   if (rev) setText(PHONE_FILE, { rev, text, bom: pd.bom, crlf: pd.crlf });
-  if (cur && cur.phone && $('ed').value !== text) {
-    const ed = $('ed'), a = Math.min(ed.selectionStart, text.length), top = ed.scrollTop;
-    ed.value = text; ed.setSelectionRange(a, a); ed.scrollTop = top;
-  }
+  if (cur && cur.phone) editor.swap(text);
   if (cur && cur.phone) cur.rev = rev;
 }
 async function keepRemote() { // 送ろうとしたら Dropbox 側が変わっていた

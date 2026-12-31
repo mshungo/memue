@@ -63,6 +63,7 @@ header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border
 #title { flex: 1; border-color: transparent; background: transparent; font-weight: 600; }
 #title:hover:not(:disabled), #title:focus { border-color: var(--line); background: var(--bg); }
 #status { flex: none; min-width: 5em; text-align: right; }
+#status.bad { color: var(--danger); }
 #delBtn { color: var(--danger); }
 #empty { flex: 1; display: grid; place-items: center; color: var(--muted); padding: 16px; text-align: center; }
 
@@ -164,9 +165,13 @@ dialog h2 { margin: 0; font-size: 18px; } dialog h3 { font-size: 13px; color: va
   body.menu #scrim { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 9; }
   #menuBtn { display: block; }
   header { flex-wrap: wrap; padding: 8px; }
-  #title { flex-basis: 50%; }
-  #ed { font-size: 16px; } #pv { padding: 14px 16px 60px; }
-  #status { min-width: 0; }
+  /* 1行目は折り返さない。保存の表示は幅を決めておき、変わっても編集欄が上下に動かないようにする */
+  header { position: relative; }
+  #title { flex: 1 1 0; padding: 6px 4px; }
+  #status { min-width: 0; width: 4.4em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 失敗の知らせは長いので、編集欄を押し下げずに上へ重ねて全文を出す */
+  #status.bad { position: absolute; z-index: 5; top: 100%; right: 8px; width: auto; max-width: calc(100% - 16px); margin-top: 4px; padding: 4px 10px; white-space: normal; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+  #ed { font-size: 16px; padding-bottom: 220px; } /* vh だと、キーボードが出入りするたびに中の高さが変わる */ #pv { padding: 14px 16px 60px; }
   #tagRow { padding: 0 12px; }
   #tagRows li { flex-wrap: wrap; } #tagRows .name { flex: 1; } #tagRows .words { order: 1; flex-basis: 100%; font-size: 16px; }
   #views { order: 10; flex-basis: 100%; } /* 狭い画面では切り替えを2行目に置く（1行目の幅が変わっても動かない） */
@@ -175,7 +180,7 @@ dialog h2 { margin: 0; font-size: 18px; } dialog h3 { font-size: 13px; color: va
 /* iPhone 表示（iPhone.md だけを書く）。見出しは1行に固定し、保存の表示が変わっても編集欄が動かないようにする */
 #backBtn { display: none; }
 body.phone #title { flex: 1 1 0; min-width: 0; }
-body.phone #status { flex: none; width: 7.5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.phone #status:not(.bad) { flex: none; width: 7.5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body.phone #modeBtn, body.phone #delBtn, body.phone #newBtn { display: none; }
 body.phone.ro #backBtn { display: block; }
 body.phone.ro #status { display: none; }
