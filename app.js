@@ -128,7 +128,7 @@ const dropboxBackend = {
     let r = await rpc('files/list_folder', { path: ROOT, limit: 2000 });
     const out = r.entries;
     while (r.has_more) { r = await rpc('files/list_folder/continue', { cursor: r.cursor }); out.push(...r.entries); }
-    return out.filter((e) => e['.tag'] === 'file' && (/\.md$/i.test(e.name) || e.name === TAGS_FILE))
+    return out.filter((e) => e['.tag'] === 'file' && (/\.md$/i.test(e.name) || e.name === TAGS_FILE || e.name === DIARY_FILE))
       .map((e) => ({ name: e.name, rev: e.rev, mtime: Date.parse(e.client_modified || e.server_modified), size: e.size }));
   },
   async download(name) {
@@ -157,6 +157,15 @@ const dropboxBackend = {
     try { const m = await rpc('files/get_metadata', { path: pathOf(name) }); return m['.tag'] === 'file' ? { name: m.name, rev: m.rev, mtime: Date.parse(m.client_modified || m.server_modified) } : null; }
     catch (e) { if (e.status === 409) return null; throw e; }
   },
+  async putPhoto(name, blob) {
+    await dbx('https://content.dropboxapi.com/2/files/upload', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': headerJson({ path: pathOf(PHOTO_DIR + '/' + name), mode: 'add', autorename: false, mute: true }) }, body: blob });
+  },
+  async getPhoto(name, small) {
+    const path = pathOf(PHOTO_DIR + '/' + name);
+    const r = small ? await dbx('https://content.dropboxapi.com/2/files/get_thumbnail_v2', { method: 'POST', headers: { 'Dropbox-API-Arg': headerJson({ resource: { '.tag': 'path', path }, format: 'jpeg', size: 'w128h128', mode: 'fitone_bestfit' }) } })
+      : await dbx('https://content.dropboxapi.com/2/files/download', { method: 'POST', headers: { 'Dropbox-API-Arg': headerJson({ path }) } });
+    return new Blob([await r.arrayBuffer()], { type: 'image/jpeg' });
+  },
   async disconnect() { try { await rpc('auth/token/revoke', null); } catch {} auth = null; saveAuth(); },
 };
 
@@ -170,7 +179,7 @@ function localBackend(dir) {
     async list() {
       const out = [];
       for await (const [name, h] of dir.entries()) {
-        if (h.kind !== 'file' || !(/\.md$/i.test(name) || name === TAGS_FILE)) continue;
+        if (h.kind !== 'file' || !(/\.md$/i.test(name) || name === TAGS_FILE || name === DIARY_FILE)) continue;
         const f = await h.getFile(); out.push({ name, rev: revOf(f), mtime: f.lastModified, size: f.size });
       }
       return out;
@@ -194,6 +203,13 @@ function localBackend(dir) {
     },
     remove: (name) => dir.removeEntry(name),
     async stat(name) { const f = await fileOf(name); return f ? { name, rev: revOf(f), mtime: f.lastModified } : null; },
+    async putPhoto(name, blob) {
+      const p = await dir.getDirectoryHandle(PHOTO_DIR, { create: true });
+      let old = true; try { await p.getFileHandle(name); } catch (e) { if (e.name !== 'NotFoundError') throw e; old = false; }
+      if (old) throw conflictErr();
+      const w = await (await p.getFileHandle(name, { create: true })).createWritable(); await w.write(blob); await w.close();
+    },
+    async getPhoto(name) { return (await (await dir.getDirectoryHandle(PHOTO_DIR)).getFileHandle(name)).getFile(); },
     async disconnect() { await idb.del('kv', 'dir'); },
     // フォルダがまだ実在するか（移動・削除されると、覚えているハンドルは使えなくなる）
     async exists() { try { for await (const _ of dir.keys()) break; return true; } catch { return false; } },
@@ -210,7 +226,7 @@ const setText = (name, o) => { texts.set(name, o); idb.put('texts', name, o); cl
 let retagTimer = null;
 const dropText = (name) => { texts.delete(name); idb.del('texts', name); };
 const saveFilesCache = () => lsSet('memue.files', JSON.stringify(files));
-const clearCaches = async () => { await idb.clear('texts'); lsSet('memue.files', null); lsSet(GCACHE, null); lsSet(GAUTO, null); };
+const clearCaches = async () => { await idb.clear('texts'); lsSet('memue.files', null); lsSet(GCACHE, null); lsSet(GAUTO, null); lsSet('memue.diary.tpl', null); try { await caches.delete(PCACHE); } catch {} };
 
 const SORTS = {
   'mtime-desc': (a, b) => b.mtime - a.mtime,
@@ -314,8 +330,8 @@ $('logoutBtn').onclick = async () => {
 };
 
 async function startApp() {
-  const wantTasks = location.hash === '#tasks', wantMemo = location.hash === '#memo', wantDiary = location.hash === '#diary'; // アウトライナーの「タスク」「メモ」「日記を書く」から来た
-  if (wantTasks || wantMemo || wantDiary) history.replaceState(null, '', location.pathname + location.search);
+  const wantTasks = location.hash === '#tasks', wantMemo = location.hash === '#memo', wantDiary = location.hash === '#diary', wantDays = location.hash === '#days'; // アウトライナーの「タスク」「メモ」「日記を書く」から来た
+  if (wantTasks || wantMemo || wantDiary || wantDays) history.replaceState(null, '', location.pathname + location.search);
   setupPhoneBtn();
   if (phone) return startPhone(wantTasks);
   $('app').hidden = false;
@@ -329,21 +345,24 @@ async function startApp() {
   loadTasks().catch((e) => setStatus('タスクを読めません: ' + e.message, true));
   loadTags().catch((e) => { if (navigator.onLine) setStatus('タグを読めません: ' + e.message, true); });
   if (wantDiary) openDiary(); // 一覧を待たずに開く
+  if (wantDays && diaryUI) openDays();
   if (cached) { renderList(); if (h && files.some((f) => f.name === h)) openFile(h); else setStatus('更新を確認中…'); }
   const first = loadFiles().then(() => { if (!cur) setStatus(''); if (!cached && h && files.some((f) => f.name === h)) openFile(h); });
   if (!cached) await first; else first.catch(async (e) => { if (backend.exists && !(await backend.exists())) folderLost(); else setStatus(navigator.onLine ? e.message : 'オフラインです', true); });
   setInterval(() => { if (!document.hidden) loadFiles().catch(() => {}); }, backend.refreshMs);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) loadFiles().catch(() => {}); });
   if (wantMemo) openLatest();
+  if (wantDays && inDiary() && !cur && !narrow.matches) first.then(openDays, () => {}); // 手元に一覧が無かったとき
 }
 
 // ---------- 一覧・検索 ----------
 async function loadFiles() {
   const was = cur, wasRev = cur && cur.rev, wasSaving = !!saving;
   const all = await backend.list();
-  files = all.filter((f) => !isTasksFile(f.name) && f.name !== TAGS_FILE); // tasks.md と memue-tags.json はメモ一覧に出さない
+  files = all.filter((f) => !isTasksFile(f.name) && f.name !== TAGS_FILE && f.name !== DIARY_FILE); // tasks.md と memue-*.json はメモ一覧に出さない
   tasksRemote(all.find((f) => isTasksFile(f.name)));
   tagsRemote(all.find((f) => f.name === TAGS_FILE));
+  diaryRemote(all.find((f) => f.name === DIARY_FILE));
   for (const n of [...texts.keys()]) if (!files.some((f) => f.name === n)) dropText(n);
   saveFilesCache(); renderList(); indexTexts();
   // 開いているメモが他で更新されていたら、未編集の場合に限り読み直す
@@ -391,7 +410,7 @@ function renderList() {
   const sorted = [...files].sort(SORTS[sortKey]);
   if (phone) { const i = sorted.findIndex((f) => f.name === PHONE_FILE); if (i > 0) sorted.unshift(...sorted.splice(i, 1)); } // iPhone.md をいちばん上に
   for (const f of sorted) {
-    if (!tagShown(f.name)) continue;
+    if (isDiary(f.name) || !tagShown(f.name)) continue; // 日記は日記の画面に出す
     const t = texts.get(f.name), tg = tagsOf(f.name); let sub = t ? (DATED.test(f.name) && firstLine(t.text.replace(/^#[^\n]*/, ''))) || firstLine(t.text) || '（空）' : ''; // 日付のメモは、見出し（日付）でなく書いたことを出す
     if (q) {
       const i = t ? t.text.toLowerCase().indexOf(q) : -1;
@@ -406,8 +425,9 @@ function renderList() {
     ul.append(li);
   }
   ul.scrollTop = top;
+  if (inDiary()) n = files.filter((f) => isDiary(f.name)).length;
   $('count').textContent = n + ' 件 · ' + backend.label + (indexing ? '（読み込み中…）' : '');
-  renderTagSel();
+  renderTagSel(); renderDiary();
 }
 $('q').oninput = renderList;
 $('sort').onchange = () => { sortKey = $('sort').value; lsSet('memue.sort', sortKey); $('list').scrollTop = 0; renderList(); };
@@ -418,11 +438,14 @@ function render() {
   let src = editor.get();
   const fm = src.match(/^---\n([\s\S]*?)\n---\n?/); // YAMLフロントマターはコードとして表示
   if (fm) src = '```yaml\n' + fm[1] + '\n```\n' + src.slice(fm[0].length);
-  $('pv').innerHTML = DOMPurify.sanitize(marked.parse(src, { gfm: true, breaks: true }));
+  const doc = DOMPurify.sanitize(marked.parse(src, { gfm: true, breaks: true }), { RETURN_DOM_FRAGMENT: true });
+  for (const im of doc.querySelectorAll('img')) { const p = photoName(im.getAttribute('src') || ''); if (p) { im.removeAttribute('src'); im.dataset.photo = p; } } // 画面に入れる前に外す（サイトへ取りに行かせない）
+  $('pv').replaceChildren(doc);
+  for (const im of $('pv').querySelectorAll('img[data-photo]')) setPhoto(im, im.dataset.photo);
   for (const a of $('pv').querySelectorAll('a[href]')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
 }
 async function openFile(name, keepScroll) {
-  if (cur && cur.name === name) return;
+  if (cur && cur.name === name) { setDiary(isDiary(name)); renderList(); return; }
   if (phone && name === PHONE_FILE) return openPhone();
   if (!(await flush())) return;
   const f = files.find((x) => x.name === name), c = texts.get(name);
@@ -433,10 +456,15 @@ async function openFile(name, keepScroll) {
     catch (e) { setStatus(''); alert('開けませんでした: ' + e.message); return loadFiles().catch(() => {}); }
     setText(name, d);
   }
+  showDoc(name, d, keepScroll);
+}
+function showDoc(name, d, keepScroll) {
+  if (cur && !isDiary(cur.name)) memoLast = cur.name;
   cur = { name, rev: d.rev, dirty: false, bom: d.bom, crlf: d.crlf };
   editor.set(d.text); $('title').value = bare(name);
   $('title').disabled = $('delBtn').disabled = false;
   $('panes').hidden = false; $('empty').hidden = true;
+  setDiary(isDiary(name));
   // iPhone 表示では iPhone.md 以外は読むだけ（PC と同じメモを同時に触らない）
   document.body.classList.toggle('ro', phone); $('ed').readOnly = phone;
   if (phone) { $('title').disabled = true; $('panes').className = 'mode-preview'; }
@@ -448,12 +476,12 @@ async function openFile(name, keepScroll) {
 }
 // 見出しの「メモ」：更新がいちばん新しいメモを開く。手元の一覧ですぐ開き、裏で一覧を取り直してもっと新しいものがあれば開き直す
 async function openLatest() {
-  const open = async () => { const f = [...files].sort(SORTS['mtime-desc'])[0]; if (f) await openFile(f.name); };
-  if (cur && cur.dirty) return; // 書きかけ＝いちばん新しい
+  const open = async () => { const f = files.filter((x) => !isDiary(x.name)).sort(SORTS['mtime-desc'])[0]; if (f) await openFile(f.name); else if (inDiary()) { closeFile(); setDiary(false); renderList(); } };
+  if (cur && cur.dirty && !isDiary(cur.name)) return; // 書きかけ＝いちばん新しい
   await open();
   const was = cur;
   try { await loadFiles(); } catch { return; }
-  if (cur && was && cur.name === was.name && !cur.dirty && !tasksOpen()) await open();
+  if (cur && was && cur.name === was.name && !cur.dirty && !tasksOpen() && !inDiary()) await open();
 }
 function closeFile() {
   cur = null; clearTimeout(saveTimer);
@@ -469,10 +497,12 @@ async function save(force) {
   setStatus('保存中…');
   saving = (async () => {
     try {
-      const m = await backend.upload(target.name, content, force ? 'overwrite' : { update: target.rev }, target);
+      const m = await backend.upload(target.name, content, force ? 'overwrite' : target.rev ? { update: target.rev } : 'add', target);
       target.rev = m.rev; setText(target.name, { rev: m.rev, text: content, bom: target.bom, crlf: target.crlf });
-      const f = files.find((x) => x.name === target.name); if (f) { f.rev = m.rev; f.mtime = m.mtime; saveFilesCache(); }
+      const f = files.find((x) => x.name === target.name); if (f) { f.rev = m.rev; f.mtime = m.mtime; } else files.push({ name: target.name, rev: m.rev, mtime: m.mtime });
+      saveFilesCache();
       if (cur === target && editor.get() === content) { target.dirty = false; setStatus('保存済み'); }
+      if (isDiary(target.name)) { renderList(); if (cur === target) renderDay(); }
       return true;
     } catch (e) {
       if (backend.exists && !(await backend.exists())) return folderLost(); // フォルダごと無い：再試行しても直らない
@@ -484,6 +514,7 @@ async function save(force) {
   })();
   const r = await saving; saving = null;
   if (r !== 'conflict') return r;
+  if (!target.rev && isDiary(target.name)) { try { if (await joinRemote(target)) return save(); } catch (e) { setStatus('保存失敗: ' + e.message, true); saveTimer = setTimeout(save, 5000); return false; } }
   if (confirm('このメモは他の場所で変更（または削除）されています。\n\nOK: こちらの内容で上書き\nキャンセル: 何もしない（未保存のまま）')) return save(true);
   setStatus('競合のため未保存', true); return false;
 }
@@ -494,6 +525,7 @@ function folderLost() { // 見出しには短く、詳しい案内は一度だ�
   return false;
 }
 async function flush() {
+  if (photoJob) await photoJob; // 写真を入れている途中なら待つ
   if (!cur || !cur.dirty) return true;
   if (await save()) return true;
   return confirm('保存できていない変更があります。破棄して移動しますか？');
@@ -519,44 +551,6 @@ $('newBtn').onclick = async () => {
   } catch (e) { alert('作成できませんでした: ' + e.message); }
 };
 
-// 日記：今日の日付のファイル（YYYY-MM-DD.md）を開き、末尾に「- 時刻 」を足してそこから書けるようにする。無ければ作る
-const DATED = /^\d{4}-\d\d-\d\d\.md$/;
-function diaryText(text, d) {
-  const p = (x) => String(x).padStart(2, '0'), line = '- ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ' ';
-  const t = text.replace(/\s+$/, ''), i = t.lastIndexOf('\n') + 1, last = t.slice(i);
-  if (!t) return `# ${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日（${'日月火水木金土'[d.getDay()]}）\n\n${line}`;
-  if (/^\s*-\s*(\d\d:\d\d)?$/.test(last)) return t.slice(0, i) + line; // 前に押したまま何も書いていない行は使い回す
-  return t + (/^#/.test(last) ? '\n\n' : '\n') + line;
-}
-let diaryBusy = false;
-async function openDiary() {
-  if (diaryBusy || !(await flush())) return;
-  diaryBusy = true;
-  try {
-    showTasks(false); tagFilter = ''; document.body.classList.remove('menu');
-    const d = new Date(), p = (x) => String(x).padStart(2, '0');
-    const name = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.md`;
-    let m = null, made = false;
-    try { m = await backend.stat(name); } // ほかの端末で書いた分に気づかず開くと、保存のときにぶつかる
-    catch (e) { m = files.find((f) => f.name === name && texts.has(name)); if (!m) throw e; } // オフラインでも、手元にあれば書ける
-    if (!m) {
-      try { m = await backend.upload(name, diaryText('', d), 'add'); made = true; }
-      catch (e) { if (!isConflict(e) || !(m = await backend.stat(name))) throw e; } // 同時にほかで作られた
-    }
-    const f = { name, rev: m.rev, mtime: m.mtime }, i = files.findIndex((x) => x.name === name);
-    if (i < 0) files.push(f); else files[i] = f;
-    if (cur && cur.name === name && cur.rev !== m.rev) cur = null; // 開いているものが古い
-    await openFile(name);
-    if (!cur || cur.name !== name) return;
-    if (isPreview()) setMode('edit');
-    const ed = $('ed');
-    ed.value = diaryText(ed.value, d); // 時刻を足しただけでは保存しない（書き始めたら保存する）
-    ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); ed.scrollTop = ed.scrollHeight;
-    if (made) loadFiles().catch(() => {});
-  } catch (e) { alert('日記を開けませんでした: ' + (navigator.onLine || backend.kind === 'local' ? e.message : 'オフラインです')); }
-  finally { diaryBusy = false; }
-}
-if ($('diaryBtn')) $('diaryBtn').onclick = openDiary; // 古い index.html がキャッシュから出た場合は無い
 $('title').onkeydown = (e) => { if (e.key === 'Enter') e.target.blur(); if (e.key === 'Escape') { e.target.value = bare(cur.name); e.target.blur(); } };
 $('title').onchange = async () => {
   if (!cur) return;
@@ -575,8 +569,10 @@ $('title').onchange = async () => {
   } catch (e) { alert(isConflict(e) ? '同名のファイルがあります。' : '名前を変更できませんでした: ' + e.message); back(); }
 };
 $('delBtn').onclick = async () => {
+  if (cur && !cur.rev && !cur.phone) { if (cur.dirty && !confirm('書いた内容を消しますか？')) return; cur.dirty = false; closeFile(); if (inDiary()) openDays(); return; } // まだファイルになっていない日
   if (!cur || !confirm('「' + cur.name + '」を削除しますか？\n（Dropbox の「削除したファイル」から一定期間は復元できます）')) return;
-  try { await backend.remove(cur.name); if (G.memos[memoId(cur.name)]) changeTags({ k: 'drop', id: memoId(cur.name) }); dropText(cur.name); closeFile(); await loadFiles(); }
+  const name = cur.name;
+  try { await backend.remove(cur.name); if (G.memos[memoId(cur.name)]) changeTags({ k: 'drop', id: memoId(cur.name) }); dropText(cur.name); closeFile(); files = files.filter((f) => f.name !== name); if (inDiary()) openDays(); await loadFiles(); }
   catch (e) { alert('削除できませんでした: ' + e.message); }
 };
 
@@ -591,6 +587,7 @@ function setMode(m) {
 }
 $('modeBtn').onclick = () => setMode(isPreview() ? 'edit' : 'preview');
 $('menuBtn').onclick = () => {
+  if (inDiary() && !tasksOpen()) return openDays(); // 日記では、カレンダーと一覧に戻る
   document.body.classList.toggle('menu');
   if (phone && document.body.classList.contains('menu')) loadFiles().catch(() => {}); // iPhone 表示では、一覧は開いたときだけ読む
 };
@@ -726,6 +723,362 @@ function setupPhoneBtn() { // 一覧の下に、iPhone 表示の切り替えを�
 }
 $('backBtn').onclick = () => { document.body.classList.remove('menu'); showTasks(false); openPhone(); };
 
+// ---------- 日記（YYYY-MM-DD.md を、メモとは別の画面で扱う） ----------
+// 1日1ファイル。気分とお気に入りは見出しの下の1行（例「気分：よい ★」）、写真は「![](写真/2026-12-31-162200.jpg)」として本文に残す。
+// ほかのソフトでもそのまま読めるように、日記の中身はすべて .md に置く。.md の外に置くのは「書式」（memue-diary.json）だけ。
+// まだ無い日を開いただけではファイルを作らない（cur.rev が null）。書き始めたら、保存のときに作る。
+const DATED = /^\d{4}-\d\d-\d\d\.md$/;
+const DIARY_FILE = 'memue-diary.json', PHOTO_DIR = '写真';
+const diaryUI = !!$('diary') && !phone;  // 古い index.html がキャッシュから出た場合と iPhone 表示では、日記の画面を使わない
+const isDiary = (n) => diaryUI && DATED.test(n);
+const MOODS = ['とてもよい', 'よい', 'ふつう', 'いまいち', 'つらい'];
+const META = new RegExp('^(?:気分：(' + MOODS.join('|') + '))?[ 　]*(★)?$');
+const TIMED = /^\s*-\s*(\d\d:\d\d)?\s*$/;   // 押しただけで何も書いていない行
+const WD = '日月火水木金土';
+const QUESTIONS = [
+  '今日いちばん長く話した相手は誰だったか？', '今日食べたもので、また食べたいものは？', '今日はじめて知ったことは？', '今日歩いた道で目についたものは？',
+  '今日読んだ文章で覚えている一節は？', '今日うまくいったことは？', '今日やり残したことは？', '今日聞いた言葉で気になったものは？',
+  '今朝起きてすぐに考えたことは？', '今日いちばん時間を使ったことは？', '今日の空はどんな様子だったか？', '今日笑ったのはどんなときだったか？',
+  '今日誰かにしてもらったことは？', '今日誰かのためにしたことは？', '今日迷って決めたことは？', '今日の部屋や机の様子は？',
+  '今日聴いた音楽は？', '今日買ったものと、買わずにやめたものは？', '今日腹が立ったことは？', '今日の自分に足りなかったものは？',
+  '今日思い出した昔のことは？', '今日会った人の様子で覚えていることは？', '今日いちばん静かだった時間はいつか？', '今日の仕事で少しでも進んだところは？',
+  '今日使った外国語の単語を一つ挙げると？', '今日の昼休みは何をしていたか？', '今日、いつもと違うことをしたか？', '今日の夕方はどこにいたか？',
+  '今日やめておいてよかったことは？', '今日の体の調子は？', '明日いちばん先にやることは？', '今週これだけは終わらせたいことは？',
+  '最近よく考えていることは？', '最近読み始めた本は？', 'いま手もとにあって、よく使っているものは？', '最近になって考えが変わったことは？',
+  'しばらく会っていない人で、会いたい人は？', '次の休みに行きたい場所は？', '最近くり返し見ているものや聴いているものは？', 'いま待っていることは？',
+  '最近ほめられたことは？', '最近人にすすめたものは？', 'いま気がかりなことは？', '最近知って人に話したくなったことは？',
+  '去年の今ごろは何をしていたか？', '一年後の自分に伝えておきたいことは？', '今月いちばんよく覚えている日は？', '子どものころに好きだった場所は？',
+  '今日の授業や会議で印象に残った発言は？', '今日書いた文章でいちばん直したところは？', '今日届いた連絡でうれしかったものは？', '今日のにおいで覚えているものは？',
+  '今日の寒さや暑さをどこで感じたか？', '今日見かけた動物や植物は？', '今日あきらめたことは？', '今日の移動中は何をしていたか？',
+  '今日の自分をひとことで言うと？', '今日の写真を一枚選ぶなら、どの場面か？', '今日もう一度やり直せるとしたら、どこからか？', '今日のうちに書いておかないと忘れそうなことは？',
+];
+const pad2 = (x) => String(x).padStart(2, '0');
+const keyOf = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const dateOf = (k) => new Date(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10));
+const inDiary = () => document.body.classList.contains('diary');
+const narrow = matchMedia('(max-width: 760px)');
+let calY = 0, calM = 0, dQuery = '', dFilter = '', dMax = 60, memoLast = null, diaryBusy = false, photoJob = null;
+let tpl = '', tplRev = null;
+try { const c = JSON.parse(lsGet('memue.diary.tpl') || 'null'); if (c) { tpl = c.text; tplRev = c.rev; } } catch {}
+
+// --- 本文の読み書き ---
+function metaAt(lines) { // 見出しと「気分：… ★」の行の位置
+  const next = (i) => { while (i < lines.length && !lines[i].trim()) i++; return i; };
+  let i = next(0), head = -1;
+  if (i < lines.length && /^#\s/.test(lines[i])) { head = i; i = next(i + 1); }
+  return { head, meta: i < lines.length && META.test(lines[i].trim()) ? i : -1 };
+}
+function parseDay(text) {
+  const lines = text.split('\n'), { meta } = metaAt(lines), photos = [], body = [];
+  const m = meta < 0 ? null : META.exec(lines[meta].trim());
+  lines.forEach((l, i) => {
+    if (i === meta || /^#{1,6}\s/.test(l)) return;
+    l = l.replace(/!\[[^\]]*\]\(([^)\s]+)\)/g, (_, src) => { const p = photoName(src); if (p) photos.push(p); return ''; }).trim();
+    if (QUESTIONS.includes(l.replace(/^\*\*(.*)\*\*$/, '$1'))) return;
+    l = l.replace(/^>\s*/, '').replace(/^[-*+](\s+|$)/, '').replace(/^\[[ xX]\]\s*/, '').replace(/^\d\d:\d\d(\s+|$)/, '').replace(/\*\*/g, '').trim();
+    if (l) body.push(l);
+  });
+  const s = body.join(' ');
+  return { mood: (m && m[1]) || '', star: !!(m && m[2]), photos, body: s, chars: s.replace(/\s/g, '').length };
+}
+const dayCache = new Map();
+function dayInfo(name) { // 本文がまだ手元に無ければ null
+  const t = texts.get(name); if (!t) return null;
+  const c = dayCache.get(name); if (c && c.text === t.text) return c.info;
+  const info = parseDay(t.text); dayCache.set(name, { text: t.text, info }); return info;
+}
+const dayHeading = (d) => `# ${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日（${WD[d.getDay()]}）`;
+const newDay = (d, form) => dayHeading(d) + (form ? '\n\n' + form : '');
+// 書く行を足す。書式に見出しがあれば最初の見出しの下に、なければ末尾に。返すのは本文とカーソルの位置
+function addLine(text, line, form) {
+  const h = ((form || '').split('\n').find((l) => /^#{1,6}\s/.test(l)) || '').trim();
+  const lines = text.replace(/\s+$/, '').split('\n'), at = h ? lines.findIndex((l) => l.trim() === h) : -1;
+  let end = lines.length;
+  if (at >= 0) { const j = lines.findIndex((l, i) => i > at && /^#{1,6}\s/.test(l)); if (j >= 0) end = j; }
+  const a = lines.slice(0, end), rest = lines.slice(end);
+  while (a.length && !a[a.length - 1].trim()) a.pop();
+  if (a.length && TIMED.test(a[a.length - 1])) a.pop(); // 前に押したまま何も書いていない行は使い回す
+  while (a.length && !a[a.length - 1].trim()) a.pop();
+  const last = a[a.length - 1], { meta } = metaAt(a);
+  if (last != null && (/^#{1,6}\s/.test(last) || meta === a.length - 1)) a.push('');
+  a.push(line);
+  const head = a.join('\n');
+  return { text: head + (rest.length ? '\n\n' + rest.join('\n') : ''), pos: head.length };
+}
+const timeLine = (d) => `- ${pad2(d.getHours())}:${pad2(d.getMinutes())} `;
+function putText(r) { // 編集欄に入れてカーソルを置く。これだけでは保存しない（書き始めたら保存する）
+  const ed = $('ed'); ed.value = r.text; ed.setSelectionRange(r.pos, r.pos);
+  if (r.pos === r.text.length) ed.scrollTop = ed.scrollHeight; else ed.blur(); // 途中に置いたときは、フォーカスし直すとその場所まで動く
+  ed.focus();
+  if (window.MemueAndroid) try { MemueAndroid.showKeyboard(); } catch {}
+}
+const touched = () => { $('ed').dispatchEvent(new Event('input')); if (isPreview()) render(); renderDay(); };
+
+function setMeta(mood, star) {
+  const ed = $('ed'), old = ed.value, lines = old.split('\n'), { head, meta } = metaAt(lines);
+  const val = [mood && '気分：' + mood, star && '★'].filter(Boolean).join(' '), at = meta >= 0 ? meta : head + 1;
+  const from = lines.slice(0, at).join('\n').length;
+  if (meta >= 0) { if (val) lines[meta] = val; else lines.splice(meta, lines[meta + 1] != null && !lines[meta + 1].trim() ? 2 : 1); }
+  else if (val) lines.splice(at, 0, ...(head >= 0 ? [''] : []), val, ...(lines[at] == null || lines[at].trim() ? [''] : []));
+  const text = lines.join('\n'), move = (p) => (p > from ? Math.max(from, p + text.length - old.length) : p), a = move(ed.selectionStart), b = move(ed.selectionEnd), top = ed.scrollTop;
+  ed.value = text; ed.setSelectionRange(a, b); ed.scrollTop = top; touched();
+}
+function askQuestion() { // 今日の問い。日付で決まり、答えないうちに押すと次の問いに替わる
+  const lines = $('ed').value.replace(/\s+$/, '').split('\n'), q = (l) => QUESTIONS.indexOf((l || '').trim().replace(/^\*\*(.*)\*\*$/, '$1'));
+  let n = Math.floor(Date.UTC(+cur.name.slice(0, 4), +cur.name.slice(5, 7) - 1, +cur.name.slice(8, 10)) / 864e5) % QUESTIONS.length;
+  const was = q(lines[lines.length - 1]);
+  if (was >= 0) { n = (was + 1) % QUESTIONS.length; lines.pop(); }
+  while (lines.length && (!lines[lines.length - 1].trim() || TIMED.test(lines[lines.length - 1]))) lines.pop();
+  if (isPreview()) setMode('edit');
+  const text = (lines.length ? lines.join('\n') + '\n\n' : '') + '**' + QUESTIONS[n] + '**\n';
+  putText({ text, pos: text.length });
+}
+
+// --- 画面の切り替え ---
+function pressViews() {
+  const v = tasksOpen() ? 'tasksBtn' : inDiary() ? 'daysBtn' : 'memoBtn';
+  for (const id of ['memoBtn', 'daysBtn', 'tasksBtn']) if ($(id)) $(id).setAttribute('aria-pressed', String(id === v));
+}
+function setDiary(on, home) { // home は狭い画面だけ：カレンダーと一覧を出す
+  document.body.classList.toggle('diary', !!on && diaryUI);
+  document.body.classList.toggle('dhome', !!on && diaryUI && !!home && narrow.matches);
+  if (inDiary()) { const k = home || !cur || !isDiary(cur.name) ? keyOf(new Date()) : cur.name; calY = +k.slice(0, 4); calM = +k.slice(5, 7) - 1; }
+  pressViews();
+}
+const dayNames = () => files.filter((f) => isDiary(f.name)).map((f) => f.name).sort().reverse(); // 新しい順
+async function openDays() {
+  document.body.classList.remove('menu');
+  if (cur && !isDiary(cur.name)) { if (!(await flush())) return; memoLast = cur.name; closeFile(); }
+  showTasks(false); setDiary(true, true);
+  if (narrow.matches) { if (cur && cur.dirty) save(); history.replaceState(null, '', '#days'); document.title = '日記 — Memue'; $('diary').scrollTop = 0; }
+  else if (!cur) { const n = dayNames()[0]; if (n) await openFile(n); }
+  else setDiary(true);
+  renderList(); renderTagRow();
+}
+async function openDay(key) {
+  const name = key + '.md';
+  if (cur && cur.name === name) { setDiary(true); return renderList(); }
+  if (files.some((f) => f.name === name)) return openFile(name);
+  if (!(await flush())) return;
+  openFresh(name); if (isPreview()) setMode('edit');
+  putText(addLine($('ed').value, '- ', tpl));
+}
+function openFresh(name) { showDoc(name, { rev: null, text: newDay(dateOf(name), tpl), bom: false, crlf: false }); }
+// 「日記を書く」：今日のファイルを開き（なければ用意し）、「- 時刻 」を足してそこから書けるようにする
+async function openDiary() {
+  if (diaryBusy || !(await flush())) return;
+  diaryBusy = true;
+  try {
+    showTasks(false); tagFilter = ''; document.body.classList.remove('menu');
+    const d = new Date(), name = keyOf(d) + '.md', known = files.find((f) => f.name === name && texts.has(name));
+    let m = null;
+    try { m = await backend.stat(name); } // ほかの端末で書いた分に気づかず開くと、保存のときにぶつかる
+    catch (e) { if (backend.kind === 'local' || (navigator.onLine && !(e instanceof TypeError))) throw e; m = known || null; } // オフラインでも書ける
+    if (cur && cur.name === name && cur.rev && (!m || cur.rev !== m.rev)) cur = null; // 開いているものが古い
+    if (m) {
+      const f = { name, rev: m.rev, mtime: m.mtime }, i = files.findIndex((x) => x.name === name);
+      if (i < 0) files.push(f); else files[i] = f;
+      if (cur && cur.name === name && !cur.rev) cur = null; // 用意している間に、ほかの端末で作られた
+      await openFile(name);
+    } else { files = files.filter((f) => f.name !== name); if (!cur || cur.name !== name) openFresh(name); else setDiary(true); }
+    if (!cur || cur.name !== name) return;
+    if (isPreview()) setMode('edit');
+    putText(addLine($('ed').value, timeLine(d), tpl));
+    renderList();
+  } catch (e) { alert('日記を開けませんでした: ' + (navigator.onLine || backend.kind === 'local' ? e.message : 'オフラインです')); }
+  finally { diaryBusy = false; }
+}
+// 新しく書いた日が、保存する前にほかの端末でも作られていた：向こうの内容の後ろに、こちらで書いた分をつなぐ
+async function joinRemote(target) {
+  const d = await backend.download(target.name), mine = editor.get().split('\n'), { head } = metaAt(mine);
+  const text = d.text.replace(/\s+$/, '') + '\n\n' + mine.slice(head + 1).join('\n').trim() + '\n';
+  if (cur !== target) return false;
+  const ed = $('ed'), back = ed.value.replace(/\s+$/, '').length - ed.selectionEnd, p = Math.max(0, Math.min(text.length, text.length - 1 - back));
+  target.rev = d.rev; target.bom = d.bom; target.crlf = d.crlf; editor.swap(text); ed.setSelectionRange(p, p); return true;
+}
+
+// --- カレンダーと一覧 ---
+function pastOf(key) { // 前の同じ日：1か月前、半年前、過去の年
+  const [y, m, d] = key.split('-').map(Number), out = [], has = new Set(dayNames());
+  for (const [n, label] of [[1, '1か月前'], [6, '半年前']]) { const x = new Date(y, m - 1 - n, d), k = keyOf(x) + '.md'; if (x.getDate() === d && has.has(k)) out.push([label, k]); }
+  for (const n of has) if (n.slice(4) === key.slice(4) + '.md' && +n.slice(0, 4) < y) out.push([(y - n.slice(0, 4)) + '年前', n]);
+  return out;
+}
+function dayStats(names) {
+  const set = new Set(), today = new Date(), year = String(today.getFullYear()); let chars = 0, inYear = 0, streak = 0;
+  for (const n of names) { const i = dayInfo(n); if (i && !i.chars && !i.photos.length) continue; set.add(bare(n)); chars += i ? i.chars : 0; if (n.startsWith(year)) inYear++; }
+  let d = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  if (!set.has(keyOf(d))) d.setDate(d.getDate() - 1); // 今日の分がまだでも、昨日まで続いていれば数える
+  while (set.has(keyOf(d))) { streak++; d.setDate(d.getDate() - 1); }
+  return `連続 ${streak}日　今年 ${inYear}日　${chars < 10000 ? chars.toLocaleString() : (chars / 10000).toFixed(1) + '万'}字`;
+}
+function renderCal(names) {
+  const has = new Set(names), today = keyOf(new Date()), sel = cur && !document.body.classList.contains('dhome') ? bare(cur.name) : '';
+  $('calName').textContent = `${calY}年${calM + 1}月`;
+  $('calNext').disabled = `${calY}-${pad2(calM + 1)}` >= today.slice(0, 7);
+  const box = [...WD].map((w) => el('span', '', w)), first = new Date(calY, calM, 1).getDay();
+  for (let i = 0; i < 42; i++) { // いつも6週分の高さにして、月を替えても一覧が動かないようにする
+    const d = new Date(calY, calM, i - first + 1); if (d.getMonth() !== calM) { box.push(el('i')); continue; }
+    const k = keyOf(d), b = el('button', (has.has(k + '.md') ? 'has ' : '') + (k === today ? 'today ' : '') + (k === sel ? 'sel' : ''), d.getDate());
+    b.disabled = k > today; b.setAttribute('aria-label', `${calM + 1}月${d.getDate()}日${has.has(k + '.md') ? '（日記あり）' : ''}`);
+    b.onclick = () => openDay(k); box.push(b);
+  }
+  $('cal').replaceChildren(...box);
+}
+function dayItem(name, label) {
+  const i = dayInfo(name), d = dateOf(name), li = el('li', cur && cur.name === name && !document.body.classList.contains('dhome') ? 'sel' : ''), tx = el('div', 'tx'), t = el('span', 't');
+  t.append(label || `${d.getDate()}日（${WD[d.getDay()]}）`);
+  if (i && i.star) t.append(el('b', '', '★')); if (i && i.mood) t.append(el('span', 'm', i.mood));
+  let sub = i ? i.body : '';
+  if (dQuery && i) { const at = sub.toLowerCase().indexOf(dQuery); if (at > 20) sub = '…' + sub.slice(at - 15); }
+  tx.append(t, el('span', 's', sub.slice(0, 120))); li.append(tx);
+  if (i && i.photos.length) { const im = el('img'); im.alt = ''; li.append(im); lazyPhoto(im, i.photos[0]); }
+  li.onclick = () => openDay(bare(name)); return li;
+}
+const dayShown = (n) => {
+  const i = dayInfo(n);
+  if (dFilter && !(i && (dFilter === '★' ? i.star : dFilter === 'photo' ? i.photos.length : i.mood === dFilter))) return false;
+  return !dQuery || n.includes(dQuery) || !!(i && (texts.get(n).text.toLowerCase().includes(dQuery)));
+};
+function renderDiary() {
+  if (!inDiary()) return;
+  const names = dayNames(), ul = $('dayList'), top = ul.scrollTop; let ym = '';
+  renderCal(names); $('dayStats').textContent = dayStats(names);
+  seen.disconnect(); const out = [], shown = names.filter(dayShown);
+  if (!dQuery && !dFilter) { const past = pastOf(keyOf(new Date())); if (past.length) out.push(el('li', 'mon', '前の同じ日'), ...past.map(([l, n]) => dayItem(n, l))); }
+  for (const n of shown.slice(0, dMax)) {
+    if (n.slice(0, 7) !== ym) { ym = n.slice(0, 7); out.push(el('li', 'mon', `${+ym.slice(0, 4)}年${+ym.slice(5)}月`)); }
+    out.push(dayItem(n));
+  }
+  if (!shown.length) out.push(el('li', 'mon', names.length ? '見つかりません' : 'まだ日記がありません'));
+  ul.replaceChildren(...out); ul.scrollTop = top; ul.dataset.more = shown.length > dMax ? '1' : '';
+}
+function renderDay() { // 開いている日記の、日付と道具の行
+  const bar = $('dayTools'); if (!bar) return;
+  bar.hidden = !cur || !isDiary(cur.name); if (bar.hidden) return;
+  const key = bare(cur.name), d = dateOf(key), names = dayNames(), i = parseDay(editor.get());
+  const y = d.getFullYear(), md = `${d.getMonth() + 1}月${d.getDate()}日（${WD[d.getDay()]}）`;
+  $('dayName').textContent = !narrow.matches ? `${y}年${md}` : y === new Date().getFullYear() ? md : `${y}/${d.getMonth() + 1}/${d.getDate()}`;
+  const older = names.find((n) => n < cur.name), newer = names.filter((n) => n > cur.name).pop();
+  $('dayPrev').disabled = !older; $('dayNext').disabled = !newer;
+  $('dayPrev').onclick = () => openDay(bare(older)); $('dayNext').onclick = () => openDay(bare(newer));
+  if (document.activeElement !== $('mood')) $('mood').value = i.mood;
+  $('star').textContent = i.star ? '★' : '☆'; $('star').setAttribute('aria-pressed', String(i.star));
+  const past = pastOf(key), sel = $('past'), opt = (v, s) => { const o = el('option', '', s); o.value = v; return o; };
+  if (document.activeElement !== sel) { sel.replaceChildren(opt('', '前の同じ日'), ...past.map(([l, n]) => { const x = dayInfo(n); return opt(bare(n), l + '　' + (x ? x.body.slice(0, 24) : '')); })); sel.disabled = !past.length; }
+  const box = $('dayPhotos'), sig = i.photos.join('|');
+  if (box.dataset.sig !== sig) { box.dataset.sig = sig; box.replaceChildren(...i.photos.map((p) => { const b = el('button'), im = el('img'); im.alt = '写真'; b.append(im); setPhoto(im, p, true); b.onclick = () => showPhoto(p); return b; })); }
+}
+
+// --- 写真（データフォルダの中の「写真」に、縮小した JPEG で置く。位置情報などは縮小のときに消える） ---
+function photoName(src) { // 本文に書かれた「写真/ファイル名」だけを受け付ける
+  try { src = decodeURIComponent(src); } catch {}
+  const m = /^(?:\.\/)?写真\/([^/\\]+)$/.exec(src.normalize('NFC')); return m && !m[1].startsWith('.') ? m[1] : null;
+}
+async function shrinkPhoto(file) {
+  let bmp; try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { throw new Error('この形式の写真は読めません（' + (file.name || file.type) + '）'); }
+  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height)), c = el('canvas'); c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, c.width, c.height); bmp.close();
+  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('写真を縮小できません'))), 'image/jpeg', 0.85));
+}
+const PCACHE = 'memue-photos';
+const photoKey = (k) => location.origin + '/_memue_photo/' + encodeURIComponent(k);
+async function loadPhoto(name, small) {
+  if (backend.kind === 'local') return backend.getPhoto(name);
+  const key = photoKey((small ? 's/' : '') + name); let c = null;
+  try { c = await caches.open(PCACHE); const hit = await c.match(key); if (hit) return await hit.blob(); } catch {}
+  const b = await backend.getPhoto(name, small);
+  if (c) try { await c.put(key, new Response(b, { headers: { 'Content-Type': 'image/jpeg' } })); } catch {}
+  return b;
+}
+const pUrls = new Map(), pDone = new Map();
+function setPhoto(img, name, small) {
+  const k = (small && backend.kind !== 'local' ? 's/' : '') + name;
+  if (pDone.has(k)) { img.src = pDone.get(k); return; }
+  if (!pUrls.has(k)) { const p = loadPhoto(name, small).then((b) => { const u = URL.createObjectURL(b); pDone.set(k, u); return u; }); pUrls.set(k, p); p.catch(() => pUrls.delete(k)); }
+  pUrls.get(k).then((u) => { img.src = u; }, () => { img.alt = '写真を読めません'; });
+}
+const seen = new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) { seen.unobserve(e.target); setPhoto(e.target, e.target.dataset.p, true); } }, { rootMargin: '200px' });
+function lazyPhoto(img, name) { if (pDone.has('s/' + name) || pDone.has(name)) setPhoto(img, name, true); else { img.dataset.p = name; seen.observe(img); } }
+function showPhoto(name) { $('photoBig').removeAttribute('src'); setPhoto($('photoBig'), name); $('photoDlg').showModal(); }
+async function storePhoto(file, key) {
+  const blob = await shrinkPhoto(file), d = new Date(), base = `${key}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+  for (let i = 1; ; i++) {
+    const name = base + (i > 1 ? '-' + i : '') + '.jpg';
+    try { await backend.putPhoto(name, blob); } catch (e) { if (isConflict(e) && i < 50) continue; throw e; }
+    if (backend.kind !== 'local') try { await (await caches.open(PCACHE)).put(photoKey(name), new Response(blob, { headers: { 'Content-Type': 'image/jpeg' } })); } catch {}
+    return name;
+  }
+}
+function insertPhotos(names) { // カーソルのある行の下に入れる。箇条書きの中なら、その項目の続きにする
+  const ed = $('ed'), v = ed.value, at = isPreview() ? v.length : ed.selectionEnd, s = v.lastIndexOf('\n', at - 1) + 1, e0 = v.indexOf('\n', at), e = e0 < 0 ? v.length : e0;
+  const line = v.slice(s, e), m = /^(\s*)[-*+]\s/.exec(line + ' '), ind = m ? m[1] + '  ' : /^\s*/.exec(line)[0];
+  const add = (line.trim() ? '\n' + ind : '') + names.map((n) => `![](${PHOTO_DIR}/${n})`).join('\n' + ind) + '\n' + ind, pos = e + add.length;
+  ed.value = v.slice(0, e) + add + v.slice(e); ed.setSelectionRange(pos, pos); if (e === v.length) ed.scrollTop = ed.scrollHeight;
+  touched();
+}
+function addPhotos(list) {
+  list = [...list].filter((f) => f.type.startsWith('image/') || /\.(jpe?g|png|gif|webp|avif|heic|heif|bmp)$/i.test(f.name)); // 種類が空で渡されることもある
+  if (!cur || !isDiary(cur.name) || !list.length) return Promise.resolve();
+  const target = cur, before = photoJob, job = (async () => {
+    if (before) await before;
+    const names = []; let err = null; setStatus('写真を保存中…');
+    for (const f of list) try { names.push(await storePhoto(f, bare(target.name))); } catch (e) { err = e; }
+    if (cur === target) { setStatus(''); if (names.length) insertPhotos(names); }
+    if (err) alert('写真を入れられませんでした: ' + (navigator.onLine || backend.kind === 'local' ? err.message : 'オフラインです'));
+  })();
+  photoJob = job; job.finally(() => { if (photoJob === job) photoJob = null; }); return job;
+}
+
+// --- 書式（新しい日記に最初から入れる見出しなど） ---
+async function diaryRemote(f) { // 一覧の更新のたびに呼ばれる
+  if (!diaryUI || (f ? f.rev : null) === tplRev) return;
+  if (!f) { tpl = ''; tplRev = null; lsSet('memue.diary.tpl', null); return; }
+  try { const d = await backend.download(DIARY_FILE), o = JSON.parse(d.text); useTpl(String(o.template || ''), d.rev); } catch {}
+}
+function useTpl(text, rev) { tpl = text; tplRev = rev; lsSet('memue.diary.tpl', JSON.stringify({ text, rev })); }
+async function saveTpl() {
+  const text = $('tplText').value.replace(/\r/g, '').replace(/^\n+|\s+$/g, '');
+  $('tplSave').disabled = true;
+  try {
+    const m = await backend.upload(DIARY_FILE, JSON.stringify({ template: text }, null, 2) + '\n', 'overwrite', { bom: false, crlf: false });
+    useTpl(text, m.rev); $('tplDlg').close();
+  } catch (e) { alert('書式を保存できませんでした: ' + (navigator.onLine || backend.kind === 'local' ? e.message : 'オフラインです')); }
+  finally { $('tplSave').disabled = false; }
+}
+
+if ($('diaryBtn')) $('diaryBtn').onclick = openDiary;
+if (diaryUI) {
+  const place = () => { if (narrow.matches) document.querySelector('main').append($('diary')); else $('side').insertBefore($('diary'), document.querySelector('.side-foot')); };
+  place();
+  narrow.addEventListener('change', () => { place(); if (inDiary()) { if (cur) setDiary(true); else openDays(); renderList(); renderTagRow(); } });
+  $('daysBtn').onclick = openDays;
+  const month = (n) => { const d = new Date(calY, calM + n, 1); calY = d.getFullYear(); calM = d.getMonth(); renderCal(dayNames()); };
+  $('calPrev').onclick = () => month(-1); $('calNext').onclick = () => month(1);
+  $('calName').onclick = () => { const d = new Date(); calY = d.getFullYear(); calM = d.getMonth(); renderCal(dayNames()); };
+  $('dq').oninput = () => { dQuery = $('dq').value.trim().toLowerCase(); dMax = 60; $('dayList').scrollTop = 0; renderDiary(); };
+  $('dSel').onchange = () => { dFilter = $('dSel').value; dMax = 60; $('dayList').scrollTop = 0; renderDiary(); };
+  const more = (e) => { const b = e.target; if ($('dayList').dataset.more && b.scrollTop + b.clientHeight > b.scrollHeight - 300) { dMax += 60; renderDiary(); } };
+  $('dayList').addEventListener('scroll', more, { passive: true }); $('diary').addEventListener('scroll', more, { passive: true });
+  for (const m of MOODS) for (const id of ['mood', 'dSel']) { const o = el('option', '', id === 'mood' ? m : '気分：' + m); o.value = m; $(id).append(o); }
+  $('mood').onchange = () => { const v = $('mood').value; $('mood').blur(); setMeta(v, parseDay(editor.get()).star); };
+  $('star').onclick = () => { const i = parseDay(editor.get()); setMeta(i.mood, !i.star); };
+  $('askBtn').onclick = askQuestion;
+  $('past').onchange = () => { const v = $('past').value; $('past').blur(); if (v) openDay(v); };
+  $('dayDel').onclick = () => $('delBtn').onclick();
+  $('photoBtn').onclick = () => {
+    if (window.MemueAndroid && !MemueAndroid.canPickPhotos) return setStatus('写真は、新しい版のアプリで使えます', true);
+    $('photoFile').value = ''; $('photoFile').click();
+  };
+  $('photoFile').onchange = () => addPhotos($('photoFile').files);
+  $('ed').addEventListener('paste', (e) => { const c = e.clipboardData; if (!cur || !isDiary(cur.name) || !c || !c.files.length || c.types.includes('text/plain')) return; e.preventDefault(); addPhotos(c.files); });
+  for (const t of ['dragover', 'drop']) $('panes').addEventListener(t, (e) => { if (!cur || !isDiary(cur.name) || !e.dataTransfer.types.includes('Files')) return; e.preventDefault(); if (t === 'drop') addPhotos(e.dataTransfer.files); });
+  $('photoDlg').onclick = () => $('photoDlg').close();
+  $('pv').addEventListener('click', (e) => { if (e.target.dataset.photo) showPhoto(e.target.dataset.photo); });
+  $('tplBtn').onclick = () => { $('tplText').value = tpl; $('tplDlg').showModal(); };
+  $('tplSave').onclick = saveTpl; $('tplCancel').onclick = () => $('tplDlg').close();
+}
+
 // ---------- タスク（メモと同じフォルダの tasks.md に保存。Android のウィジェットもここを読む） ----------
 // tasks.md の書式：「## ボード名」の見出しでボードを分け、その下に1行1件。「- [ ] 本文」が未完了、「- [x] 本文」が完了。
 // 見出しより前のタスク行、見出しのない古い書式のタスクは、最初のボードのものとして扱う。
@@ -857,8 +1210,7 @@ function showTasks(on, b) {
   if (b) setBoard(String(b));
   if (on === tasksOpen()) { if (on && b) renderTasks(); return; }
   document.body.classList.toggle('tasks', on);
-  $('tasksBtn').setAttribute('aria-pressed', String(on));
-  $('memoBtn').setAttribute('aria-pressed', String(!on));
+  pressViews();
   if (on) { renderTasks(); document.body.classList.remove('menu'); if (matchMedia('(pointer: fine)').matches) $('taskNew').focus(); }
   else if (cur && !isPreview()) editor.focus();
 }
@@ -965,7 +1317,8 @@ $('boardDel').onclick = () => {
   change({ k: 'delBoard', name }); setBoard(T.boards[0]); renderTasks();
 };
 $('tasksBtn').onclick = () => showTasks(true);
-$('memoBtn').onclick = () => { showTasks(false); if (!phone) openLatest(); else if (!cur) openPhone(); };
+$('memoBtn').onclick = () => { showTasks(false); if (phone) { if (!cur) openPhone(); return; }
+  if (inDiary() && memoLast && files.some((f) => f.name === memoLast)) openFile(memoLast); else openLatest(); };
 
 // ---------- タグ（本文を読んで自動で付ける。手直しとタグの言葉は memue-tags.json に保存） ----------
 // 付けるのはこの端末の中だけで行い、メモの内容はどこにも送らない。メモの本文には何も書き足さない。
@@ -1025,6 +1378,7 @@ async function retag() { // 変わったメモだけを付け直す。画面が�
     const v = JSON.stringify(G.tags); let changed = v !== gVer, slice = performance.now();
     if (changed) { gVer = v; gAuto = {}; }
     for (const [name, d] of [...texts]) {
+      if (isDiary(name)) continue;
       if (gAuto[name] && gAuto[name].r === d.rev) continue;
       gAuto[name] = { r: d.rev, a: autoTags(name, d.text, G.tags) }; changed = true;
       if (performance.now() - slice > 12) { await new Promise((r) => setTimeout(r)); slice = performance.now(); }
@@ -1110,7 +1464,7 @@ const tagShown = (name) => { if (!tagFilter) return true; const t = tagsOf(name)
 function renderTagSel() { // 一覧の絞り込み
   const sel = $('tagSel'); if (!sel || document.activeElement === sel) return; // 開いている間は作り直さない
   const cnt = new Map(); let none = 0;
-  for (const f of files) { const t = tagsOf(f.name); if (!t.length) none++; for (const x of t) cnt.set(x, (cnt.get(x) || 0) + 1); }
+  for (const f of files) { if (isDiary(f.name)) continue; const t = tagsOf(f.name); if (!t.length) none++; for (const x of t) cnt.set(x, (cnt.get(x) || 0) + 1); }
   if (tagFilter[0] === '=' && !G.tags.some((t) => '=' + t.name === tagFilter)) tagFilter = '';
   const opt = (v, s) => { const o = el('option', '', s); o.value = v; return o; };
   sel.replaceChildren(opt('', 'すべてのタグ'), ...G.tags.map((t) => opt('=' + t.name, t.name + ' ' + (cnt.get(t.name) || 0))), opt('-none', 'タグなし ' + none), opt('!edit', 'タグを編集…'));
@@ -1118,7 +1472,7 @@ function renderTagSel() { // 一覧の絞り込み
 }
 function renderTagRow() { // 開いているメモのタグ。押すと外れる
   const row = $('tagRow'); if (!row) return;
-  row.hidden = !cur || !!cur.phone; if (row.hidden) return;
+  renderDay(); row.hidden = !cur || !!cur.phone || isDiary(cur.name); if (row.hidden) return;
   const id = memoId(cur.name), mine = tagsOf(cur.name);
   const chips = mine.map((n) => { const b = el('button', '', n); b.title = '「' + n + '」を外す'; b.onclick = () => changeTags({ k: 'set', id, tag: n, on: false }); return b; });
   const add = el('select'); add.title = 'タグを足す'; add.setAttribute('aria-label', 'タグを足す');

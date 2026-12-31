@@ -94,6 +94,66 @@ body.tasks #tagRow, body.tasks #panes, body.tasks #empty, body.tasks #title, bod
 #views button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
 #views button:last-child { border-radius: 0 6px 6px 0; }
 #views button[aria-pressed="true"] { background: var(--sel); border-color: var(--accent); position: relative; z-index: 1; font-weight: 600; }
+
+/* 日記（body.diary のときだけ、メモの一覧の代わりに出す。狭い画面では body.dhome のとき本文の代わりに全面で出す） */
+#diary, #dayHead, #daysHead { display: none; }
+#diary { flex-direction: column; min-height: 0; padding: 4px 12px 0; }
+.cal-head { display: flex; align-items: center; gap: 4px; }
+.cal-head button { border-color: transparent; }
+#calName { flex: 1; font-weight: 600; }
+#cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; font-size: 13px; }
+#cal span { color: var(--muted); font-size: 11px; line-height: 20px; }
+#cal button { border: 1px solid transparent; border-radius: 4px; padding: 0; height: 28px; font-size: 13px; color: var(--muted); }
+#cal i { height: 28px; }
+#cal .has { background: var(--sel); color: var(--text); font-weight: 600; }
+#cal .today { text-decoration: underline; text-underline-offset: 3px; color: var(--text); }
+#cal .sel { border-color: var(--accent); }
+.day-foot, .day-pick { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.day-foot span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.day-foot button { font-size: 13px; padding: 2px 9px; }
+.day-pick input { flex: 1; } .day-pick select { width: 6.6em; font-size: 13px; }
+#dayList { list-style: none; margin: 6px -6px 0; padding: 0; flex: 1; min-height: 0; overflow-y: auto; }
+#dayList li { display: flex; gap: 8px; padding: 7px 8px; border-radius: 6px; cursor: pointer; }
+#dayList li:hover { background: var(--hover); }
+#dayList li.sel { background: var(--sel); }
+#dayList li.mon { color: var(--muted); font-size: 12px; padding: 8px 8px 2px; cursor: default; background: none; }
+#dayList .tx { flex: 1; min-width: 0; }
+#dayList .t b { margin-left: 6px; font-weight: 400; color: var(--accent); } #dayList .t .m { margin-left: 6px; font-size: 12px; color: var(--muted); }
+#dayList .s { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+#dayList img { flex: none; width: 48px; height: 48px; object-fit: cover; border-radius: 4px; background: var(--code); }
+body.diary #dayHead { display: flex; flex: 1; min-width: 0; align-items: center; gap: 4px; }
+#dayHead button { border-color: transparent; }
+#dayName { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.diary #title, body.diary #delBtn { display: none; }
+/* 高さを決めておき、気分や写真が変わっても編集欄が動かないようにする */
+#dayTools { flex: none; height: 44px; display: flex; align-items: center; gap: 6px; padding: 0 max(22px, calc(50% - 400px)); overflow-x: auto; scrollbar-width: none; }
+#dayTools > button, #dayTools select { flex: none; font-size: 13px; line-height: 1.5; padding: 3px 9px; }
+#mood { width: 6.6em; } #past { width: 8em; } #past:disabled { opacity: .4; }
+#star { font-size: 15px !important; } #star[aria-pressed="true"] { color: var(--accent); }
+#dayPhotos { display: flex; flex: 1; gap: 4px; }
+#dayPhotos button { flex: none; width: 34px; height: 34px; padding: 0; overflow: hidden; border-radius: 4px; }
+#dayPhotos img { width: 100%; height: 100%; object-fit: cover; display: block; font-size: 10px; }
+#dayDel { color: var(--danger); }
+#pv img[data-photo] { cursor: zoom-in; border-radius: 6px; max-height: 75vh; }
+#tplText { width: 100%; resize: vertical; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 8px 0 12px; }
+#photoDlg { width: auto; max-width: 96vw; max-height: 96vh; padding: 0; border: 0; background: none; cursor: zoom-out; }
+#photoBig { display: block; max-width: 96vw; max-height: 94vh; }
+body.tasks #dayHead, body.tasks #dayTools, body.tasks main #diary, body.tasks #daysHead { display: none !important; }
+@media (min-width: 761px) {
+  body.diary #side #diary { display: flex; flex: 1; }
+  body.diary .side-tools, body.diary #list, body.diary #newBtn { display: none; }
+}
+@media (max-width: 760px) {
+  body.dhome #diary { display: flex; flex: 1; overflow-y: auto; padding: 8px 12px 0; }
+  body.dhome #dayList { flex: none; overflow: visible; padding-bottom: 40px; }
+  body.dhome #cal button, body.dhome #cal i { height: 38px; } body.dhome #cal button { font-size: 15px; }
+  body.dhome #dq { font-size: 16px; }
+  body.dhome #daysHead { display: block; flex: 1; font-weight: 600; padding: 6px 4px; }
+  body.dhome #dayHead, body.dhome #dayTools, body.dhome #panes, body.dhome #empty, body.dhome #menuBtn, body.dhome #modeBtn { display: none; }
+  #dayHead { gap: 0; } #dayHead button { padding: 4px 9px; }
+  #dayTools { padding: 0 12px; }
+  #tplText { font-size: 16px; }
+}
 #boards { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 #boards .board[aria-pressed="true"] { background: var(--sel); border-color: var(--accent); font-weight: 600; }
 #boards .add { color: var(--muted); }
@@ -160,7 +220,7 @@ dialog h2 { margin: 0; font-size: 18px; } dialog h3 { font-size: 13px; color: va
 .dlg-foot { display: flex; gap: 8px; } .dlg-foot span { flex: 1; }
 
 /* 一覧を出すと見出しが1行に収まらない幅（横向きのスマホなど） */
-@media (min-width: 761px) and (max-width: 1000px) {
+@media (min-width: 761px) and (max-width: 1120px) {
   header { flex-wrap: wrap; }
   #title { flex: 1 1 0; }
   #nav { order: 10; flex-basis: 100%; }
@@ -184,15 +244,16 @@ dialog h2 { margin: 0; font-size: 18px; } dialog h3 { font-size: 13px; color: va
   #tagRows li { flex-wrap: wrap; } #tagRows .name { flex: 1; } #tagRows .words { order: 1; flex-basis: 100%; font-size: 16px; }
   #nav { order: 10; flex-basis: 100%; } /* 狭い画面では切り替えを2行目に置く（1行目の幅が変わっても動かない） */
   #views { flex: 1; min-width: 0; }
-  #nav button { padding: 5px 6px; }
+  #nav button { padding: 5px 5px; }
   #views button { flex: 1 1 auto; }
 }
-@media (max-width: 350px) { #nav { gap: 5px; } #nav button { font-size: 13px; padding: 6px 4px; } }
+@media (max-width: 420px) { #nav { gap: 6px; } #nav button { font-size: 13px; padding: 6px 4px; } }
+@media (max-width: 350px) { #nav { gap: 5px; } #nav button { font-size: 12px; padding: 7px 3px; } }
 /* iPhone 表示（iPhone.md だけを書く）。見出しは1行に固定し、保存の表示が変わっても編集欄が動かないようにする */
 #backBtn { display: none; }
 body.phone #title { flex: 1 1 0; min-width: 0; }
 body.phone #status:not(.bad) { flex: none; width: 7.5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-body.phone #modeBtn, body.phone #delBtn, body.phone #newBtn, body.phone #diaryBtn { display: none; }
+body.phone #modeBtn, body.phone #delBtn, body.phone #newBtn, body.phone #diaryBtn, body.phone #daysBtn { display: none; }
 body.phone.ro #backBtn { display: block; }
 body.phone.ro #status { display: none; }
 body.phone.tasks #backBtn { display: none; }

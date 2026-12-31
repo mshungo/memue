@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#33689f">
 <title>Memue</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -47,6 +47,13 @@
       </div>
     </div>
     <ul id="list"></ul>
+    <section id="diary" aria-label="日記の一覧">
+      <div class="cal-head"><button id="calPrev" title="前の月" aria-label="前の月">‹</button><button id="calName" title="今月に戻る"></button><button id="calNext" title="次の月" aria-label="次の月">›</button></div>
+      <div id="cal"></div>
+      <div class="day-foot"><span id="dayStats" class="muted"></span><button id="tplBtn" title="新しい日記に最初から入れる見出し">書式</button></div>
+      <div class="day-pick"><input id="dq" type="search" placeholder="日記を検索"><select id="dSel" title="絞り込む"><option value="">すべて</option><option value="★">★ お気に入り</option><option value="photo">写真あり</option></select></div>
+      <ul id="dayList"></ul>
+    </section>
     <div class="side-foot">
       <div class="foot-row"><span id="count" class="muted"></span></div>
       <div class="foot-row"><button id="switchBtn" title="Dropbox / このPCのフォルダ を切り替える">保存先を切替</button><button id="logoutBtn">接続を解除</button></div>
@@ -60,13 +67,25 @@
       <button id="menuBtn" title="一覧">☰</button>
       <input id="title" spellcheck="false" placeholder="ファイル名" disabled>
       <span id="tasksHead">タスク</span>
+      <span id="daysHead">日記</span>
+      <div id="dayHead"><button id="dayPrev" title="前の日記" aria-label="前の日記">‹</button><span id="dayName"></span><button id="dayNext" title="次の日記" aria-label="次の日記">›</button></div>
       <span id="status" class="muted"></span>
       <button id="backBtn" title="iPhone.md に戻る">iPhone に戻る</button>
       <button id="modeBtn"></button>
       <button id="delBtn" title="削除" disabled>削除</button>
-      <div id="nav"><button id="diaryBtn" class="primary" title="今日の日記を開いて書く">日記を書く</button><nav id="views" aria-label="表示の切り替え"><button id="memoBtn" title="最新のメモを開く" aria-pressed="true">メモ</button><button id="tasksBtn" title="タスクの一覧" aria-pressed="false">タスク</button><button id="outlinerBtn" title="アウトライナーを開く" aria-pressed="false">アウトライナー</button></nav></div>
+      <div id="nav"><button id="diaryBtn" class="primary" title="今日の日記を開いて書く">日記を書く</button><nav id="views" aria-label="表示の切り替え"><button id="memoBtn" title="最新のメモを開く" aria-pressed="true">メモ</button><button id="daysBtn" title="カレンダーと日記の一覧" aria-pressed="false">日記</button><button id="tasksBtn" title="タスクの一覧" aria-pressed="false">タスク</button><button id="outlinerBtn" title="アウトライナーを開く" aria-pressed="false">アウトライナー</button></nav></div>
     </header>
     <div id="tagRow" aria-label="このメモのタグ" hidden></div>
+    <div id="dayTools" aria-label="この日の日記" hidden>
+      <select id="mood" title="気分" aria-label="気分"><option value="">気分</option></select>
+      <button id="star" title="お気に入り" aria-label="お気に入り" aria-pressed="false">☆</button>
+      <button id="photoBtn" title="写真を入れる（貼り付けやドラッグでも入る）">写真</button>
+      <button id="askBtn" title="今日の問いを入れる">問い</button>
+      <select id="past" title="前の同じ日の日記を開く" aria-label="前の同じ日"></select>
+      <span id="dayPhotos"></span>
+      <button id="dayDel" title="この日の日記を削除">削除</button>
+      <input id="photoFile" type="file" accept="image/*" multiple hidden>
+    </div>
     <div id="panes" hidden>
       <textarea id="ed" spellcheck="false"></textarea>
       <article id="pv" class="md"></article>
@@ -84,6 +103,14 @@
     </section>
   </main>
 </div>
+
+<dialog id="tplDlg" aria-labelledby="tplHead">
+  <h2 id="tplHead">書式</h2>
+  <p class="muted">新しい日記に最初から入れます。見出しを書いておくと、時刻の行は最初の見出しの下に入ります。</p>
+  <textarea id="tplText" rows="9" spellcheck="false" placeholder="## できごと&#10;&#10;## 考えたこと"></textarea>
+  <div class="dlg-foot"><span></span><button id="tplCancel" type="button">やめる</button><button id="tplSave" type="button" class="primary">保存</button></div>
+</dialog>
+<dialog id="photoDlg" aria-label="写真"><img id="photoBig" alt="写真"></dialog>
 
 <dialog id="tagDlg" aria-labelledby="tagDlgHead">
   <h2 id="tagDlgHead">タグ</h2>
