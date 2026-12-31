@@ -19,12 +19,14 @@ body.ins #mode{color:#d97706}
 #top button,#top a,#q{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:1px 8px}
 #top a{text-decoration:none}
 /* メモ・タスク・アウトライナーの切り替え（Memue の見出しと同じ並び） */
-#views{display:flex;flex:none;font-size:13px}
+#nav{display:flex;flex:none;gap:8px;font-size:13px}
+#nav #diary{background:var(--acc);border-color:var(--acc);color:var(--bg);padding:2px 10px}
+#views{display:flex;flex:none}
 #views a,#views span{border:1px solid var(--line);background:var(--panel);color:var(--fg);padding:2px 10px;margin-left:-1px;border-radius:0}
 #views>:first-child{border-radius:4px 0 0 4px;margin-left:0}
 #views>:last-child{border-radius:0 4px 4px 0}
 #views span{border-color:var(--acc);color:var(--acc);font-weight:700;position:relative}
-@media(max-width:600px){#top{flex-wrap:wrap}#views{flex-basis:100%;order:-1}#views>*{flex:1;text-align:center}}
+@media(max-width:600px){#top{flex-wrap:wrap}#nav{flex-basis:100%;order:-1}#views{flex:1}#views>*{flex:1 1 auto;text-align:center}#nav #diary,#views a,#views span{padding:2px 6px;white-space:nowrap}}
 #top button{cursor:pointer}
 #q{width:150px;color:var(--fg);outline:none}
 #q:focus{border-color:var(--acc)}
@@ -63,7 +65,7 @@ body.ins .row.cur{background:none}
 </head>
 <body>
 <div id="top">
-  <nav id="views" aria-label="表示の切り替え"><a href="index.html#memo" title="Memue の最新のメモを開く">メモ</a><a href="index.html#tasks" title="Memue のタスクに戻る">タスク</a><span aria-current="page">アウトライナー</span></nav>
+  <div id="nav"><a id="diary" href="index.html#diary" title="Memue で今日の日記を開いて書く">日記を書く</a><nav id="views" aria-label="表示の切り替え"><a href="index.html#memo" title="Memue の最新のメモを開く">メモ</a><a href="index.html#tasks" title="Memue のタスクに戻る">タスク</a><span aria-current="page">アウトライナー</span></nav></div>
   <span id="mode">NORMAL</span>
   <span id="crumb"></span>
   <input id="q" placeholder="検索 ( / )" spellcheck="false">
@@ -963,7 +965,8 @@ render();
 setCur(fc(zoom));
 fileInit();
 // Memue へ戻るときは保存してから。履歴は積まない（戻るボタンで行き来がループしないように）
-for(const a of document.querySelectorAll('#views a'))a.addEventListener('click',e=>{e.preventDefault();save();location.replace(a.href)});
+if(lsGet('memue.phone')?lsGet('memue.phone')==='1':/iP(hone|od|ad)/.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1))$('diary').hidden=true; // iPhone 表示では iPhone.md だけに書く
+for(const a of document.querySelectorAll('#nav a'))a.addEventListener('click',e=>{e.preventDefault();save();location.replace(a.href)});
 })();
 </script>
 </body>

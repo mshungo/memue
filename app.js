@@ -314,8 +314,8 @@ $('logoutBtn').onclick = async () => {
 };
 
 async function startApp() {
-  const wantTasks = location.hash === '#tasks', wantMemo = location.hash === '#memo'; // アウトライナーの「タスク」「メモ」から来た
-  if (wantTasks || wantMemo) history.replaceState(null, '', location.pathname + location.search);
+  const wantTasks = location.hash === '#tasks', wantMemo = location.hash === '#memo', wantDiary = location.hash === '#diary'; // アウトライナーの「タスク」「メモ」「日記を書く」から来た
+  if (wantTasks || wantMemo || wantDiary) history.replaceState(null, '', location.pathname + location.search);
   setupPhoneBtn();
   if (phone) return startPhone(wantTasks);
   $('app').hidden = false;
@@ -328,6 +328,7 @@ async function startApp() {
   const cached = files.length > 0;
   loadTasks().catch((e) => setStatus('タスクを読めません: ' + e.message, true));
   loadTags().catch((e) => { if (navigator.onLine) setStatus('タグを読めません: ' + e.message, true); });
+  if (wantDiary) openDiary(); // 一覧を待たずに開く
   if (cached) { renderList(); if (h && files.some((f) => f.name === h)) openFile(h); else setStatus('更新を確認中…'); }
   const first = loadFiles().then(() => { if (!cur) setStatus(''); if (!cached && h && files.some((f) => f.name === h)) openFile(h); });
   if (!cached) await first; else first.catch(async (e) => { if (backend.exists && !(await backend.exists())) folderLost(); else setStatus(navigator.onLine ? e.message : 'オフラインです', true); });
@@ -391,7 +392,7 @@ function renderList() {
   if (phone) { const i = sorted.findIndex((f) => f.name === PHONE_FILE); if (i > 0) sorted.unshift(...sorted.splice(i, 1)); } // iPhone.md をいちばん上に
   for (const f of sorted) {
     if (!tagShown(f.name)) continue;
-    const t = texts.get(f.name), tg = tagsOf(f.name); let sub = t ? firstLine(t.text) || '（空）' : '';
+    const t = texts.get(f.name), tg = tagsOf(f.name); let sub = t ? (DATED.test(f.name) && firstLine(t.text.replace(/^#[^\n]*/, ''))) || firstLine(t.text) || '（空）' : ''; // 日付のメモは、見出し（日付）でなく書いたことを出す
     if (q) {
       const i = t ? t.text.toLowerCase().indexOf(q) : -1;
       if (i < 0 && !f.name.toLowerCase().includes(q) && !tg.some((x) => x.toLowerCase().includes(q))) continue;
@@ -517,6 +518,45 @@ $('newBtn').onclick = async () => {
     document.body.classList.remove('menu'); editor.focus();
   } catch (e) { alert('作成できませんでした: ' + e.message); }
 };
+
+// 日記：今日の日付のファイル（YYYY-MM-DD.md）を開き、末尾に「- 時刻 」を足してそこから書けるようにする。無ければ作る
+const DATED = /^\d{4}-\d\d-\d\d\.md$/;
+function diaryText(text, d) {
+  const p = (x) => String(x).padStart(2, '0'), line = '- ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ' ';
+  const t = text.replace(/\s+$/, ''), i = t.lastIndexOf('\n') + 1, last = t.slice(i);
+  if (!t) return `# ${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日（${'日月火水木金土'[d.getDay()]}）\n\n${line}`;
+  if (/^\s*-\s*(\d\d:\d\d)?$/.test(last)) return t.slice(0, i) + line; // 前に押したまま何も書いていない行は使い回す
+  return t + (/^#/.test(last) ? '\n\n' : '\n') + line;
+}
+let diaryBusy = false;
+async function openDiary() {
+  if (diaryBusy || !(await flush())) return;
+  diaryBusy = true;
+  try {
+    showTasks(false); tagFilter = ''; document.body.classList.remove('menu');
+    const d = new Date(), p = (x) => String(x).padStart(2, '0');
+    const name = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.md`;
+    let m = null, made = false;
+    try { m = await backend.stat(name); } // ほかの端末で書いた分に気づかず開くと、保存のときにぶつかる
+    catch (e) { m = files.find((f) => f.name === name && texts.has(name)); if (!m) throw e; } // オフラインでも、手元にあれば書ける
+    if (!m) {
+      try { m = await backend.upload(name, diaryText('', d), 'add'); made = true; }
+      catch (e) { if (!isConflict(e) || !(m = await backend.stat(name))) throw e; } // 同時にほかで作られた
+    }
+    const f = { name, rev: m.rev, mtime: m.mtime }, i = files.findIndex((x) => x.name === name);
+    if (i < 0) files.push(f); else files[i] = f;
+    if (cur && cur.name === name && cur.rev !== m.rev) cur = null; // 開いているものが古い
+    await openFile(name);
+    if (!cur || cur.name !== name) return;
+    if (isPreview()) setMode('edit');
+    const ed = $('ed');
+    ed.value = diaryText(ed.value, d); // 時刻を足しただけでは保存しない（書き始めたら保存する）
+    ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); ed.scrollTop = ed.scrollHeight;
+    if (made) loadFiles().catch(() => {});
+  } catch (e) { alert('日記を開けませんでした: ' + (navigator.onLine || backend.kind === 'local' ? e.message : 'オフラインです')); }
+  finally { diaryBusy = false; }
+}
+if ($('diaryBtn')) $('diaryBtn').onclick = openDiary; // 古い index.html がキャッシュから出た場合は無い
 $('title').onkeydown = (e) => { if (e.key === 'Enter') e.target.blur(); if (e.key === 'Escape') { e.target.value = bare(cur.name); e.target.blur(); } };
 $('title').onchange = async () => {
   if (!cur) return;

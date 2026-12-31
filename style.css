@@ -88,6 +88,7 @@ header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border
 body.tasks #tasks, body.tasks #tasksHead { display: block; }
 body.tasks #tagRow, body.tasks #panes, body.tasks #empty, body.tasks #title, body.tasks #status, body.tasks #modeBtn, body.tasks #delBtn { display: none !important; }
 /* メモ・タスク・アウトライナーの切り替え（outliner.html にも同じ並びがある） */
+#nav { display: flex; flex: none; gap: 8px; }
 #views { display: flex; flex: none; }
 #views button { border-radius: 0; margin-left: -1px; }
 #views button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
@@ -158,6 +159,13 @@ dialog h2 { margin: 0; font-size: 18px; } dialog h3 { font-size: 13px; color: va
 #tagRows button { color: var(--muted); font-size: 13px; }
 .dlg-foot { display: flex; gap: 8px; } .dlg-foot span { flex: 1; }
 
+/* 一覧を出すと見出しが1行に収まらない幅（横向きのスマホなど） */
+@media (min-width: 761px) and (max-width: 1000px) {
+  header { flex-wrap: wrap; }
+  #title { flex: 1 1 0; }
+  #nav { order: 10; flex-basis: 100%; }
+}
+
 /* スマホ */
 @media (max-width: 760px) {
   #side { position: fixed; inset: 0 auto 0 0; width: min(86vw, 320px); z-index: 10; transform: translateX(-100%); transition: transform .18s; }
@@ -174,14 +182,17 @@ dialog h2 { margin: 0; font-size: 18px; } dialog h3 { font-size: 13px; color: va
   #ed { font-size: 16px; padding-bottom: 220px; } /* vh だと、キーボードが出入りするたびに中の高さが変わる */ #pv { padding: 14px 16px 60px; }
   #tagRow { padding: 0 12px; }
   #tagRows li { flex-wrap: wrap; } #tagRows .name { flex: 1; } #tagRows .words { order: 1; flex-basis: 100%; font-size: 16px; }
-  #views { order: 10; flex-basis: 100%; } /* 狭い画面では切り替えを2行目に置く（1行目の幅が変わっても動かない） */
-  #views button { flex: 1; padding: 5px 6px; }
+  #nav { order: 10; flex-basis: 100%; } /* 狭い画面では切り替えを2行目に置く（1行目の幅が変わっても動かない） */
+  #views { flex: 1; min-width: 0; }
+  #nav button { padding: 5px 6px; }
+  #views button { flex: 1 1 auto; }
 }
+@media (max-width: 350px) { #nav { gap: 5px; } #nav button { font-size: 13px; padding: 6px 4px; } }
 /* iPhone 表示（iPhone.md だけを書く）。見出しは1行に固定し、保存の表示が変わっても編集欄が動かないようにする */
 #backBtn { display: none; }
 body.phone #title { flex: 1 1 0; min-width: 0; }
 body.phone #status:not(.bad) { flex: none; width: 7.5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-body.phone #modeBtn, body.phone #delBtn, body.phone #newBtn { display: none; }
+body.phone #modeBtn, body.phone #delBtn, body.phone #newBtn, body.phone #diaryBtn { display: none; }
 body.phone.ro #backBtn { display: block; }
 body.phone.ro #status { display: none; }
 body.phone.tasks #backBtn { display: none; }
