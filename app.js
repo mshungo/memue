@@ -1531,12 +1531,13 @@ if ($('tagSel')) $('tagSel').onchange = () => {
 
 // ---------- ホーム（body.home のときだけ、予定・タスク・メモを一画面に出す。開いたとき最初に出る） ----------
 // どの欄も、端末に残っている控えを先に出し、裏で新しいものを取りに行く。中身が同じなら描き直さない。
-// 予定は見るだけ。読むのは今日から7日分にかかる月と、通し・祝日のファイルだけで、控えは予定の画面と同じ場所（memue-cal）に置く。
+// PC は左に予定、中央の上に月のカレンダー、その下にメモ、右にタスク。スマホは縦に1列で、月のカレンダーは出さない。
+// 予定は見るだけ。読むのは出している期間にかかる月と、通し・祝日のファイルだけで、控えは予定の画面と同じ場所（memue-cal）に置く。
 const CAL_DIR = '予定', CAL_ALWAYS = ['通し.jsonl', '祝日.jsonl'];
 const homeOpen = () => document.body.classList.contains('home');
 const nowTokyo = () => new Date(Date.now() + 9 * 36e5).toISOString().slice(0, 16); // 予定は日本時間で書いてある
 const hCal = new Map(), hSig = {}; // hCal: ファイル名 → { rev, evs } / hSig: 欄ごとの、いま出している中身
-let hQueue = [], hJob = null, hErr = '', hTicked = new Set(), hOrder = [];
+let hQueue = [], hJob = null, hErr = '', hTicked = new Set(), hOrder = [], hMon = ''; // hMon: カレンダーに出す月（空なら今月）
 const calStore = (() => {
   let dbp = null;
   const open = () => dbp || (dbp = new Promise((res, rej) => {
@@ -1553,7 +1554,7 @@ function showHome() {
   if (cur && cur.dirty) save();
   if (document.activeElement) document.activeElement.blur();
   document.body.classList.remove('tasks', 'menu'); document.body.classList.add('home');
-  hTicked.clear(); hOrder = [];
+  hTicked.clear(); hOrder = []; hMon = '';
   history.replaceState(null, '', location.pathname + location.search); document.title = 'Memue';
   pressViews(); renderHome(); loadHomeCal();
 }
@@ -1563,21 +1564,33 @@ function homeOff() {
   if (cur) { history.replaceState(null, '', '#' + encodeURIComponent(cur.name)); document.title = bare(cur.name) + ' — Memue'; }
   pressViews();
 }
-function renderHome() { renderHomeCal(); renderHomeTasks(); renderHomeMemos(); }
+function renderHome() { renderHomeCal(); renderHomeMonth(); renderHomeTasks(); renderHomeMemos(); }
 function paint(id, data, nodes) { // 中身が変わったときだけ入れ替える
   const sig = JSON.stringify(data); if (hSig[id] === sig) return;
   hSig[id] = sig; $(id).replaceChildren(...nodes());
 }
 
 // --- 予定 ---
-function homeFiles(today) { const C = MemueCal; return [...new Set([today.slice(0, 7), C.str(C.num(today) + 6).slice(0, 7)])].map((m) => m + '.jsonl').concat(CAL_ALWAYS); }
+const monthsOf = (a, z) => { const out = new Set(); for (let d = a; d <= z; d++) out.add(MemueCal.str(d).slice(0, 7)); return [...out]; };
+const calFiles = (a, z) => monthsOf(a, z).map((m) => m + '.jsonl').concat(CAL_ALWAYS);
+function monthSpan() { const C = MemueCal, f = C.num((hMon || nowTokyo().slice(0, 7)) + '-01'), a = f - ((C.wd(f) + 6) % 7), last = C.num(C.str(f + 31).slice(0, 7) + '-01') - 1; return [a, last + ((7 - C.wd(last)) % 7)]; } // 週は月曜から日曜まで、その月にかかる週だけ
+function homeFiles() { const a = MemueCal.num(nowTokyo().slice(0, 10)); return [...new Set([...calFiles(a, a + 6), ...(narrow.matches ? [] : calFiles(...monthSpan()))])]; }
+function homeOcc(a, z) { // 期間の予定を1回ずつに開く。祝日は別に返す
+  const C = MemueCal, all = [], off = new Map();
+  for (const f of calFiles(a, z)) for (const ev of C.apply((hCal.get(f) || { evs: [] }).evs, f, hQueue)) for (const o of C.expand(ev, C.str(a), C.str(z))) {
+    if (f !== CAL_ALWAYS[1]) all.push(o); else if (ev.off || !off.has(o.start)) off.set(o.start, { t: ev.title, off: !!ev.off });
+  }
+  return { all: all.sort(C.cmp), off };
+}
+const onDay = (all, d) => all.filter((o) => MemueCal.num(o.start) <= d && MemueCal.lastDay(o) >= d);
+const evColor = (o) => MemueCal.COLORS[o.ev.color] || '#4285f4', evPast = (o, now) => o.end <= now.slice(0, o.end.length);
 function loadHomeCal() {
   if (hJob || !window.MemueCal) return hJob;
   return hJob = (async () => {
-    const names = homeFiles(nowTokyo().slice(0, 10));
+    const names = homeFiles();
     hQueue = (await calStore.get('queue')) || []; // 予定の画面で直して、まだ送れていない分
     await Promise.all(names.map(async (n) => { if (hCal.has(n)) return; const c = await calStore.get(n); if (c && c.text != null) hCal.set(n, { rev: c.rev, evs: MemueCal.parse(c.text) }); }));
-    renderHomeCal();
+    renderHomeCal(); renderHomeMonth();
     const now = await backend.calVersions(names);
     await Promise.all(names.map(async (n) => {
       const rev = now.get(n) || null, have = hCal.get(n);
@@ -1586,27 +1599,23 @@ function loadHomeCal() {
       const text = await backend.calRead(n); hCal.set(n, { rev, evs: MemueCal.parse(text) }); calStore.put(n, { rev, text });
     }));
     hErr = '';
-  })().catch((e) => { hErr = !navigator.onLine && backend.kind !== 'local' ? '' : notFound(e) ? '予定のフォルダがない' : '予定を読めない（' + (e instanceof TypeError ? 'つながらない' : e.message) + '）'; }).finally(() => { hJob = null; renderHomeCal(); });
+  })().catch((e) => { hErr = !navigator.onLine && backend.kind !== 'local' ? '' : notFound(e) ? '予定のフォルダがない' : '予定を読めない（' + (e instanceof TypeError ? 'つながらない' : e.message) + '）'; }).finally(() => { hJob = null; renderHomeCal(); renderHomeMonth(); });
 }
 function renderHomeCal() {
   if (!homeOpen() || !window.MemueCal) return;
-  const C = MemueCal, now = nowTokyo(), today = now.slice(0, 10), a = C.num(today), n = narrow.matches ? 2 : 7, names = homeFiles(today), all = [], off = new Map();
+  const C = MemueCal, now = nowTokyo(), today = now.slice(0, 10), a = C.num(today), n = narrow.matches ? 2 : 7, { all, off } = homeOcc(a, a + n - 1);
   $('homeHead').textContent = `${+today.slice(0, 4)}年${+today.slice(5, 7)}月${+today.slice(8)}日（${WD[C.wd(a)]}）`;
-  for (const f of names) for (const ev of C.apply((hCal.get(f) || { evs: [] }).evs, f, hQueue)) for (const o of C.expand(ev, today, C.str(a + n - 1))) {
-    if (f !== CAL_ALWAYS[1]) all.push(o); else if (ev.off || !off.has(o.start)) off.set(o.start, { t: ev.title, off: !!ev.off });
-  }
-  all.sort(C.cmp);
   const next = all.find((o) => !C.allDay(o) && o.end > now), rank = (o) => (C.isDue(o.ev) ? 0 : C.allDay(o) ? 1 : 2), days = [];
   for (let d = a; d < a + n; d++) {
-    const k = C.str(d), hol = off.get(k), list = all.filter((o) => C.num(o.start) <= d && C.lastDay(o) >= d).sort((x, y) => rank(x) - rank(y) || C.cmp(x, y));
+    const k = C.str(d), hol = off.get(k), list = onDay(all, d).sort((x, y) => rank(x) - rank(y) || C.cmp(x, y));
     if (!list.length && !hol && d > a + 1) continue;
     days.push({
       k, hol: hol ? hol.t : '', red: C.wd(d) === 0 || !!(hol && hol.off), sat: C.wd(d) === 6, name: ['今日', '明日'][d - a] || '',
-      list: list.map((o) => ({ t: o.ev.title || '（無題）', c: C.COLORS[o.ev.color] || '#4285f4', p: o.ev.place || '', past: o.end <= now.slice(0, o.end.length), next: o === next,
+      list: list.map((o) => ({ t: o.ev.title || '（無題）', c: evColor(o), p: o.ev.place || '', past: evPast(o, now), next: o === next,
         h: C.allDay(o) ? '' : C.num(o.start) === d ? o.start.slice(11) + (C.lastDay(o) === d ? '–' + o.end.slice(11) : '–') : C.lastDay(o) === d ? '–' + o.end.slice(11) : '' })),
     });
   }
-  const ready = names.some((f) => hCal.has(f)) || !!hErr;
+  const ready = calFiles(a, a + n - 1).some((f) => hCal.has(f)) || !!hErr;
   paint('hCal', ready && [days, hErr], () => !ready ? [] : [...days.flatMap((x) => {
     const go = () => leaveTo('calendar.html#' + x.k), h = el('button', 'hday' + (x.red ? ' red' : x.sat ? ' sat' : '')); h.onclick = go;
     if (x.name) h.append(el('b', '', x.name)); h.append(`${+x.k.slice(5, 7)}/${+x.k.slice(8)}（${WD[C.wd(C.num(x.k))]}）`); if (x.hol) h.append(el('span', '', x.hol));
@@ -1615,6 +1624,33 @@ function renderHomeCal() {
       if (o.h) b.append(el('time', '', o.h)); const s = el('span', '', o.t); if (o.p) s.append(el('small', '', o.p)); b.append(s); return b;
     }) : [el('p', 'muted', '予定なし')])];
   }), ...(hErr ? [el('p', 'err', hErr)] : [])]);
+}
+
+function renderHomeMonth() { // 中央の上の、月のカレンダー。日を押すと予定の画面が開く
+  if (!homeOpen() || narrow.matches || !window.MemueCal) return;
+  const C = MemueCal, now = nowTokyo(), today = now.slice(0, 10), [a, z] = monthSpan(), mon = C.str(a + 15).slice(0, 7), { all, off } = homeOcc(a, z), weeks = (z - a + 1) / 7;
+  $('hMonHead').textContent = `${+mon.slice(0, 4)}年${+mon.slice(5)}月`;
+  $('hMonth').style.setProperty('--w', weeks);
+  const room = Math.max(0, Math.floor((($('hMonth').clientHeight - 22) / weeks - 21) / 17)); // 1日の欄に入る件数。入りきらない分は数だけ出す
+  const long = (o) => C.allDay(o) || (C.num(o.end) - C.num(o.start)) * 1440 + C.min(o.end) - C.min(o.start) >= 1440;
+  const low = (o) => (long(o) ? (C.isDue(o.ev) ? 0 : 1) : C.num(o.start) === C.num(o.end) && C.min(o.end) - C.min(o.start) <= 20 ? 3 : 2); // 終日を先に、短い用件は後ろに
+  const cells = [];
+  for (let d = a; d <= z; d++) {
+    const k = C.str(d), hol = off.get(k), list = onDay(all, d).sort((x, y) => low(x) - low(y) || C.cmp(x, y)), n = list.length <= room ? list.length : Math.max(0, room - 1);
+    cells.push({ k, hol: hol ? hol.t : '', red: C.wd(d) === 0 || !!(hol && hol.off), sat: C.wd(d) === 6, out: k.slice(0, 7) !== mon, now: k === today, more: list.length - n,
+      tip: list.map((o) => (C.allDay(o) || C.num(o.start) !== d ? '' : o.start.slice(11) + ' ') + (o.ev.title || '（無題）')).join('\n'),
+      list: list.slice(0, n).map((o) => ({ t: o.ev.title || '（無題）', c: evColor(o), past: evPast(o, now), all: long(o) })) });
+  }
+  paint('hMonth', cells, () => [...[...'月火水木金土日'].map((w) => el('span', 'wd', w)), ...cells.map((x) => {
+    const b = el('button', 'hcell' + (x.out ? ' out' : '') + (x.now ? ' now' : '')), d = el('span', 'd' + (x.red ? ' red' : x.sat ? ' sat' : '')); d.append(el('b', '', +x.k.slice(8))); if (x.hol) d.append(' ' + x.hol);
+    b.append(d); b.title = x.tip; b.setAttribute('aria-label', `${+x.k.slice(5, 7)}月${+x.k.slice(8)}日 ${x.hol} ${x.tip}`.trim()); b.onclick = () => leaveTo('calendar.html#' + x.k);
+    for (const o of x.list) { const s = el('span', 'hchip' + (o.all ? ' all' : '') + (o.past ? ' past' : ''), o.t); s.style.setProperty('--c', o.c); b.append(s); }
+    if (x.more) b.append(el('span', 'more', '+' + x.more)); return b;
+  })]);
+}
+function moveMonth(k) { // k か月動かす。0 なら今月へ
+  const t = nowTokyo().slice(0, 7), m = hMon || t, to = k ? new Date(Date.UTC(+m.slice(0, 4), +m.slice(5) - 1 + k, 1)).toISOString().slice(0, 7) : t;
+  hMon = to === t ? '' : to; renderHomeMonth(); Promise.resolve(hJob).then(loadHomeCal);
 }
 
 // --- タスク ---
@@ -1651,6 +1687,7 @@ function renderHomeMemos() {
 if ($('home')) {
   $('homeBtn').onclick = showHome;
   $('hCalAll').onclick = () => leaveTo('calendar.html');
+  $('hPrev').onclick = () => moveMonth(-1); $('hNext').onclick = () => moveMonth(1); $('hNow').onclick = () => moveMonth(0);
   $('hTaskAll').onclick = () => showTasks(true);
   $('hMemoAll').onclick = () => { if (narrow.matches) document.body.classList.add('menu'); else $('memoBtn').onclick(); }; // 狭い画面では、メモの一覧は左から出る
   $('hNew').onclick = () => $('newBtn').onclick();
@@ -1659,7 +1696,8 @@ if ($('home')) {
     const v = e.target.value.replace(/\s+/g, ' ').trim(); if (!v) return;
     e.target.value = ''; change({ k: 'add', t: v, b: curBoard() });
   };
-  narrow.addEventListener('change', renderHome);
+  narrow.addEventListener('change', () => { renderHome(); if (homeOpen()) loadHomeCal(); });
+  let t = 0; addEventListener('resize', () => { clearTimeout(t); t = setTimeout(renderHomeMonth, 150); });
 }
 
 // ---------- アウトライナーと予定（別ページ。アウトライナーのデータはそのページがブラウザ内に保存） ----------
