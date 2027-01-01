@@ -90,7 +90,7 @@
 }
 @media (min-width: 761px) { #spans [data-v="three"] { display: none; } }
 @media (max-width: 460px) { #nav .btn { font-size: 12px; padding: 6px 3px; } }
-@media (max-width: 350px) { #nav .btn { font-size: 11px; padding: 7px 1px; } }
+@media (max-width: 385px) { #nav .btn { font-size: 11px; padding: 7px 1px; } }
 @media (max-width: 365px) { #find:focus, #find:not(:placeholder-shown) { position: static; } } /* 検索が2行目に回る幅では広げない */
 
 /* 下の段：練習の切り替えと、直すときの道具 */

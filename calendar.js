@@ -328,7 +328,7 @@ let sizeT = 0; addEventListener('resize', () => { clearTimeout(sizeT); sizeT = s
 const leave = (hash) => { location.replace('index.html' + hash); return new Promise(() => {}); };
 window.showTasks = (on) => { if (on) leave('#tasks'); };
 window.openFile = (name) => leave('#' + encodeURIComponent(name));
-$('newBtn').onclick = () => leave('#new');
+$('newBtn').onclick = () => leave('#new'); window.openDiary = () => leave('#diary');
 
 (async () => {
   backend = await connect(); if (!backend) return;

@@ -1831,6 +1831,7 @@ async function leaveTo(page) {
   location.replace(page);
 }
 $('outlinerBtn').onclick = () => leaveTo('outliner.html');
+if ($('recBtn')) $('recBtn').onclick = () => leaveTo('record.html');
 if ($('calBtn')) $('calBtn').onclick = () => leaveTo('calendar.html'); // 古い index.html がキャッシュから出た場合は無い
 
 if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});

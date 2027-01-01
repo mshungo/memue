@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#33689f">
+<title>Memue 記録</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="calendar.css">
+<link rel="stylesheet" href="record.css">
+</head>
+<body class="cal rec">
+<div id="app">
+  <main>
+    <header>
+      <div id="move"><button id="prev" aria-label="前の日">‹</button><button id="today">今日</button><button id="next" aria-label="次の日">›</button></div>
+      <strong id="name"></strong>
+      <span id="status" class="muted" role="status"></span>
+      <button id="undoBtn" title="Ctrl+Z" disabled>元に戻す</button>
+      <button id="confBtn">活動</button>
+      <div id="nav"><a id="diaryBtn" class="btn primary" href="index.html#diary" title="今日の日記を開いて書く">日記を書く</a><nav id="views" aria-label="表示の切り替え"><a id="homeBtn" class="btn" href="index.html#home" aria-label="ホーム"><span>ホーム</span><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1.8 7.8 8 2.4l6.2 5.4M3.6 6.6v7h8.8v-7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a><a class="btn" href="index.html#memo">メモ</a><a class="btn" href="index.html#days">日記</a><a class="btn" href="calendar.html">予定</a><a class="btn" href="record.html" aria-current="page">記録</a><a class="btn" href="index.html#tasks">タスク</a><a class="btn" href="outliner.html">アウトライナー</a></nav></div>
+    </header>
+    <div id="now"><span id="nowName"></span><span id="nowProj" class="muted"></span><time id="nowTime"></time><button id="stopBtn" class="primary">止める</button></div>
+    <div id="acts" role="group" aria-label="活動を始める"></div>
+    <div id="both">
+      <div id="grid" tabindex="-1"></div>
+      <aside id="sum" aria-label="この日の合計"></aside>
+    </div>
+    <div id="gate2" hidden><p id="gateText"></p><button id="gateBtn" class="primary"></button></div>
+  </main>
+</div>
+<dialog id="recDlg" aria-label="記録"><form id="recForm" method="dialog">
+  <input id="fName" list="fNames" aria-label="名前" placeholder="名前" autocomplete="off" required><datalist id="fNames"></datalist>
+  <select id="fProj" aria-label="プロジェクト"></select>
+  <div class="fr"><input id="fDay" type="date" aria-label="日" required><input id="fFrom" type="time" aria-label="始まり" required><span>–</span><input id="fTo" type="time" aria-label="終わり"></div>
+  <p id="fErr" class="err"></p>
+  <div class="dlg-foot"><button id="fDel" type="button" class="danger">削除</button><span></span><button id="fNow" type="button">いま始める</button><button id="fCancel" type="button">やめる</button><button type="submit" class="primary">保存</button></div>
+</form></dialog>
+<dialog id="confDlg" aria-label="活動とプロジェクト"><form id="confForm" method="dialog">
+  <div id="confList"></div>
+  <p id="cErr" class="err"></p>
+  <div class="dlg-foot"><button id="cAdd" type="button">＋ プロジェクト</button><span></span><button id="cCancel" type="button">やめる</button><button type="submit" class="primary">保存</button></div>
+</form></dialog>
+<button id="newBtn" hidden></button>
+<script src="config.js"></script>
+<script src="calendar-core.js"></script>
+<script src="record-core.js"></script>
+<script src="record.js"></script>
+</body>
+</html>
