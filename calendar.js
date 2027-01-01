@@ -1,8 +1,8 @@
 // Memue の予定の画面。Dropbox の 予定\ にある月ごとのファイルを、表示する月の分だけ読む。
-// 「練習」を押している間は 予定（練習）\ の写しを読み書きする（つかむ・書く操作は calendar-edit.js）。本物の 予定\ には書かない。
+// 予定\切替済み.txt があれば（live）、本物の 予定\ を直せる。無い間は見るだけで、「練習」を押すと 予定（練習）\ の写しを直せる（つかむ・書く操作は calendar-edit.js）。
 // 前に読んだ内容を端末（IndexedDB の memue-cal）から先に出し、裏で版を確かめて、変わったファイルだけ読み直す。
 'use strict';
-const C = MemueCal, CFG = window.MEMUE_CONFIG || {}, ROOT = (CFG.root || '').replace(/\/+$/, ''), practice = (() => { try { return localStorage.getItem('memue.cal.practice') === '1'; } catch { return false; } })(), REAL = '予定', COPY = '予定（練習）', DIR = practice ? COPY : REAL, KEY = practice ? '練習/' : '', ALWAYS = ['通し.jsonl', '祝日.jsonl'];
+const C = MemueCal, CFG = window.MEMUE_CONFIG || {}, ROOT = (CFG.root || '').replace(/\/+$/, ''), onDevice = (k) => { try { return localStorage.getItem(k) === '1'; } catch { return false; } }, live = onDevice('memue.cal.live'), practice = !live && onDevice('memue.cal.practice'), editable = live || practice, REAL = '予定', COPY = '予定（練習）', MARK = '切替済み.txt', DIR = practice ? COPY : REAL, KEY = practice ? '練習/' : '', ALWAYS = ['通し.jsonl', '祝日.jsonl'];
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -57,8 +57,9 @@ const dropboxBackend = {
   async list() {
     let r = await rpc('list_folder', { path: ROOT + '/' + DIR, limit: 2000 }); const all = r.entries;
     while (r.has_more) { r = await rpc('list_folder/continue', { cursor: r.cursor }); all.push(...r.entries); }
-    return new Map(all.filter((e) => e['.tag'] === 'file' && isPart(e.name.normalize('NFC'))).map((e) => [e.name.normalize('NFC'), e.rev]));
+    const out = new Map(all.filter((e) => e['.tag'] === 'file' && isPart(e.name.normalize('NFC'))).map((e) => [e.name.normalize('NFC'), e.rev])); out.mark = all.some((e) => e.name.normalize('NFC') === MARK); return out;
   },
+  marked: () => rpc('get_metadata', { path: ROOT + '/' + REAL + '/' + MARK }).then(() => true, (e) => { if (e.missing) return false; throw e; }),
   async read(name) { return (await dbx('https://content.dropboxapi.com/2/files/download', { 'Dropbox-API-Arg': headerJson({ path: ROOT + '/' + DIR + '/' + name }) })).text(); },
   async write(name, text, rev) { // rev の版から変わっていなければ書く。rev が無ければ新しいファイル
     const r = await dbx('https://content.dropboxapi.com/2/files/upload', { 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': headerJson({ path: ROOT + '/' + DIR + '/' + name, mode: rev ? { '.tag': 'update', update: rev } : 'add', autorename: false, mute: true }) }, new TextEncoder().encode(text));
@@ -72,7 +73,8 @@ function localBackend(root) {
   const revOf = (f) => f.lastModified + '-' + f.size, save = async (dd, n, t) => { const h = await dd.getFileHandle(n, { create: true }), w = await h.createWritable(); await w.write(t); await w.close(); return revOf(await h.getFile()); };
   return {
     refreshMs: 10000,
-    async list() { const out = new Map(); for await (const [n, h] of (await dir()).entries()) if (h.kind === 'file' && isPart(n.normalize('NFC'))) out.set(n.normalize('NFC'), revOf(await h.getFile())); return out; },
+    async list() { const out = new Map(); out.mark = false; for await (const [n, h] of (await dir()).entries()) if (h.kind === 'file') { const k = n.normalize('NFC'); if (k === MARK) out.mark = true; else if (isPart(k)) out.set(k, revOf(await h.getFile())); } return out; },
+    async marked() { try { await (await root.getDirectoryHandle(REAL)).getFileHandle(MARK); return true; } catch (e) { if (e.name === 'NotFoundError') return false; throw e; } },
     async read(name) { return (await (await (await dir()).getFileHandle(name)).getFile()).text(); },
     async write(name, text, rev) {
       const dd = await dir(); let now = null; try { now = revOf(await (await dd.getFileHandle(name)).getFile()); } catch (e) { if (e.name !== 'NotFoundError') throw e; }
@@ -97,6 +99,9 @@ async function connect() {
 }
 
 // ---------- 月ごとのファイル ----------
+// 切り替えの合図が変わっていたら、画面を読み直して合わせる。送っていない直しは端末に残る
+function turn(on) { if (on === live) return; lsSet('memue.cal.live', on ? '1' : '0'); if (onDevice('memue.cal.live') !== on) return; history.replaceState(null, '', '#' + day); location.reload(); return new Promise(() => {}); }
+async function versions() { const r = await backend.list(); if (!practice) await turn(r.mark); return r; }
 const mem = new Map(), busy = new Map(); let remote = null; // mem: 名前 → { rev, evs } / remote: いまの版
 const put = (name, rev, text) => mem.set(name, { rev, evs: C.parse(text) });
 async function load(name) { // 手元の控え → 版が違えば読み直す。中身が変わったら true
@@ -121,10 +126,10 @@ let queue = [], flushing = null, flushT = 0; const shown = (n) => C.apply((mem.g
 const keepQueue = () => cache.put('files', KEY + 'queue', queue);
 function change(list) { queue.push(...list); keepQueue(); render(); clearTimeout(flushT); flushT = setTimeout(flush, 400); }
 function flush() {
-  if (flushing || !queue.length || !backend || !practice) return flushing;
+  if (flushing || !queue.length || !backend || !editable) return flushing;
   return flushing = (async () => {
     const part = queue.slice(), into = new Set(part.filter((c) => c.after).map((c) => C.fileOf(c.after))), from = part.filter((c) => c.before).map((c) => C.fileOf(c.before));
-    if (!remote) remote = await backend.list();
+    if (!remote) remote = await versions();
     for (const f of new Set([...into, ...from])) for (let n = 0; ; n++) { // 入れる側を先に書く。途中で切れても予定は消えない
       await load(f); const have = mem.get(f) || { rev: null, evs: [] }, text = C.write(C.apply(have.evs, f, part));
       if (text === C.write(have.evs)) break;
@@ -133,7 +138,7 @@ function flush() {
         put(f, rev, text); remote.set(f, rev); cache.put('files', KEY + f, { rev, text });
         if (over.length) await backend.write('控え ' + nowTokyo().replace(/[-:]/g, '').replace('T', '-') + '-' + C.newId() + '.jsonl', C.write(over), null); // ほかの端末で先に直してあった中身
         break;
-      } catch (e) { if (!e.conflict || n > 3) throw e; remote = await backend.list(); }
+      } catch (e) { if (!e.conflict || n > 3) throw e; remote = await versions(); }
     }
     queue = queue.slice(part.length); await keepQueue(); if (!queue.length) setStatus('');
   })().catch((e) => { fail(e); if (!e.gate) setStatus('未送信 ' + queue.length + '（' + $('status').textContent + '）', true); }).finally(() => { flushing = null; render(); if (queue.length) { clearTimeout(flushT); flushT = setTimeout(flush, 15000); } });
@@ -166,7 +171,7 @@ async function show() { // 手元にあるものをすぐ出し、足りなけ�
 function fail(e) { if (e.gate) gate('Dropbox との接続が切れた。', 'メモの画面で接続する', () => location.replace('index.html')); else setStatus(!navigator.onLine ? 'オフライン' : e instanceof TypeError ? 'つながらない' : e.message, navigator.onLine); }
 async function sync() { // 版を確かめ、変わったものだけ読み直す
   if (!backend) return;
-  try { remote = await backend.list(); } catch (e) {
+  try { remote = await versions(); } catch (e) {
     if (!practice || !e.missing) return fail(e);
     try { setStatus('写しを作っている…'); await backend.makeCopy(); remote = await backend.list(); } catch (e2) { return fail(e2); } // 練習の最初だけ
   }
@@ -328,7 +333,8 @@ $('newBtn').onclick = () => leave('#new');
 
 (async () => {
   backend = await connect(); if (!backend) return;
-  if (practice) queue = (await cache.get('files', KEY + 'queue')) || [];
+  if (editable) queue = (await cache.get('files', KEY + 'queue')) || [];
+  if (practice) backend.marked().then((on) => on && turn(true)).catch(() => {}); // 練習の途中で切り替わったら、本物に移る
   await show(); await sync();
   setInterval(() => { if (!document.hidden) sync(); }, backend.refreshMs);
   let min = nowTokyo(); setInterval(() => { const t = nowTokyo(); if (t !== min && !document.hidden && !document.querySelector('dialog[open]') && !$('find').value) { min = t; render(); } }, 5000); // 「いま」の線

@@ -1,4 +1,4 @@
-// 予定の画面の、つかむ・書く・直す・消す・元に戻す。「練習」を押している間だけ働く（calendar.js のあとに読む）
+// 予定の画面の、つかむ・書く・直す・消す・元に戻す。切り替えが済むまでは「練習」を押している間だけ働く（calendar.js のあとに読む）
 'use strict';
 const SNAP = 10, HOUR = () => parseFloat(getComputedStyle(document.body).getPropertyValue('--hour'));
 const DEF_ALARM = [30, 1440]; // 新しい予定の通知。Google カレンダーの今の設定と同じ
@@ -6,11 +6,11 @@ const snap = (m) => Math.round(m / SNAP) * SNAP, absOf = (s) => C.num(s) * 1440 
 const clock = (s) => s.slice(11), sameTime = (a, b) => a.start === b.start && a.end === b.end;
 
 // ---------- 練習の切り替え ----------
-$('pracBtn').setAttribute('aria-pressed', practice); document.body.classList.toggle('practice', practice); $('tools').hidden = $('quickBox').hidden = !practice;
+$('pracBtn').setAttribute('aria-pressed', practice); document.body.classList.toggle('practice', practice); document.body.classList.toggle('editable', editable); $('tools').hidden = $('quickBox').hidden = !editable; $('pracBtn').hidden = live; $('resetBtn').hidden = !practice;
 const again = () => { history.replaceState(null, '', '#' + day); location.reload(); };
 $('pracBtn').onclick = async () => { clearTimeout(flushT); if (practice && queue.length) await flush(); lsSet('memue.cal.practice', practice ? '0' : '1'); again(); };
 $('resetBtn').onclick = async () => {
-  if (!backend || !confirm('練習で直した内容を捨てて、写しを作り直す？')) return;
+  if (!backend || !practice || !confirm('練習で直した内容を捨てて、写しを作り直す？')) return;
   clearTimeout(flushT); if (flushing) await flushing; queue = []; await keepQueue(); setStatus('写しを作っている…');
   try { await backend.dropCopy(); await backend.makeCopy(); again(); } catch (e) { fail(e); }
 };
@@ -18,7 +18,7 @@ $('resetBtn').onclick = async () => {
 // ---------- 直しを入れる・元に戻す ----------
 const done = [], undone = []; let fresh = '';
 function commit(list) { if (!list || !list.length) return; done.push(list); undone.length = 0; const n = list.find((c) => c.after); fresh = n ? list[list.length - 1].after?.id || n.after.id : ''; change(list); setTimeout(() => { fresh = ''; for (const b of document.querySelectorAll('.fresh')) b.classList.remove('fresh'); }, 1200); }
-function back(a, b) { if (!practice || !a.length) return; const l = C.undo(a.pop()); b.push(l); change(l); }
+function back(a, b) { if (!editable || !a.length) return; const l = C.undo(a.pop()); b.push(l); change(l); }
 const undoOne = () => back(done, undone), redoOne = () => back(undone, done);
 $('undoBtn').onclick = undoOne; $('redoBtn').onclick = redoOne;
 const scopes = { one: 'この回だけ', after: 'これ以降', all: '全部' };
@@ -37,7 +37,7 @@ async function erase(o) {
   if (!o.ev.rule) return commit(C.remove(o.ev, o, 'all'));
   const scope = await askScope(['one', 'after', 'all']); if (!scope) return; let kids = [];
   if (scope !== 'one') { // 前に動かした回は別の月のファイルにあるかもしれないので、全部の月を見る
-    try { if (!remote) remote = await backend.list(); await pool([...remote.keys()], 6); } catch (e) { fail(e); return setStatus('全期間を読めないので、まだ消していない', true); }
+    try { if (!remote) remote = await versions(); await pool([...remote.keys()], 6); } catch (e) { fail(e); return setStatus('全期間を読めないので、まだ消していない', true); }
     for (const n of mem.keys()) for (const e of shown(n)) if (e.of === o.ev.id) kids.push(e);
   }
   commit(C.remove(o.ev, o, scope, kids));
@@ -45,7 +45,7 @@ async function erase(o) {
 
 // ---------- calendar.js から呼ばれるところ ----------
 let drag = null, endedAt = 0;
-const lone = (o) => !o.hol && practice;
+const lone = (o) => !o.hol && editable;
 window.calChip = (b, o) => {
   if (!lone(o)) return;
   if (!long(o) && !(absOf(o.end) - absOf(o.start) <= 20)) b.classList.add('grip');
@@ -68,7 +68,7 @@ function spot(x, y) { // 画面の位置 → 日と分。見出しと終日の�
 }
 const cellAt = (x, y) => { const c = document.elementsFromPoint(x, y).find((e) => e.classList.contains('cell')); return c ? C.num(c.dataset.day) : null; };
 function down(e) {
-  if (!practice || e.button || !e.isPrimary || drag || $('found').hidden === false) return;
+  if (!editable || e.button || !e.isPrimary || drag || $('found').hidden === false) return;
   const chip0 = e.target.closest('.ev'), o = chip0 && chip0.occ, touch0 = e.pointerType !== 'mouse'; if (o && !lone(o)) return;
   const month = !$('month').hidden; if (month && !o) return; if (!o && e.target.closest('.dh, .axis')) return;
   const s = month ? { day: cellAt(e.clientX, e.clientY) } : spot(e.clientX, e.clientY); if (!s || s.day == null) return;
@@ -133,7 +133,7 @@ async function up(e) {
 for (const b of [$('grid'), $('month')]) b.addEventListener('pointerdown', down);
 addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', (e) => { if (drag && e.pointerId === drag.id) drop(); });
 addEventListener('click', (e) => { if (Date.now() - endedAt < 250 && !e.target.closest('dialog, footer, header')) { e.stopPropagation(); e.preventDefault(); } }, true); // つかんだあとの「押した」は数えない
-if (practice) { document.addEventListener('touchmove', (e) => { if (drag && drag.on && e.cancelable) e.preventDefault(); }, { passive: false }); for (const b of [$('grid'), $('month')]) b.addEventListener('contextmenu', (e) => { if (drag || Date.now() - endedAt < 800) e.preventDefault(); }); }
+if (editable) { document.addEventListener('touchmove', (e) => { if (drag && drag.on && e.cancelable) e.preventDefault(); }, { passive: false }); for (const b of [$('grid'), $('month')]) b.addEventListener('contextmenu', (e) => { if (drag || Date.now() - endedAt < 800) e.preventDefault(); }); }
 
 // ---------- 一行で書く ----------
 const baseDay = () => { const t = nowTokyo().slice(0, 10), [a, z] = range(); return mode() === 'month' ? (t.slice(0, 7) === day.slice(0, 7) ? t : day.slice(0, 7) + '-01') : C.num(t) >= a && C.num(t) <= z ? t : C.str(a); };
@@ -200,7 +200,7 @@ for (const d of [$('edDlg'), $('scDlg')]) d.addEventListener('pointerdown', (e) 
 
 addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && drag) { e.preventDefault(); e.stopPropagation(); return drop(); }
-  if (!practice || document.querySelector('dialog[open]') || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return; const k = e.key.toLowerCase();
+  if (!editable || document.querySelector('dialog[open]') || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return; const k = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? redoOne() : undoOne(); } else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); redoOne(); } else if (k === 'n' && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); $('quick').focus(); }
 }, true);
 if (backend && !drag) render(); // 先に描かれていた分に、つかむ印を付け直す
