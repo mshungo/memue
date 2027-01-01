@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#33689f">
+<title>Memue 予定</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="calendar.css">
+</head>
+<body class="cal">
+<div id="app">
+  <main>
+    <header>
+      <div id="move"><button id="prev" aria-label="前へ">‹</button><button id="today">今日</button><button id="next" aria-label="次へ">›</button></div>
+      <strong id="name"></strong>
+      <span id="status" class="muted" role="status"></span>
+      <input id="find" type="search" placeholder="検索" aria-label="予定を検索">
+      <div id="spans" aria-label="表示する長さ"><button data-v="day">日</button><button data-v="three">3日</button><button data-v="week">週</button><button data-v="month">月</button></div>
+      <div id="nav"><a id="diaryBtn" class="btn primary" href="index.html#diary" title="今日の日記を開いて書く">日記を書く</a><nav id="views" aria-label="表示の切り替え"><a class="btn" href="index.html#memo">メモ</a><a class="btn" href="index.html#days">日記</a><a class="btn" href="calendar.html" aria-current="page">予定</a><a class="btn" href="index.html#tasks">タスク</a><a class="btn" href="outliner.html">アウトライナー</a></nav></div>
+    </header>
+    <div id="grid" tabindex="-1"></div>
+    <div id="month" hidden></div>
+    <ul id="found" hidden></ul>
+    <div id="gate2" hidden><p id="gateText"></p><button id="gateBtn" class="primary"></button></div>
+  </main>
+</div>
+<dialog id="evDlg" aria-labelledby="evTitle"><h2 id="evTitle"></h2><div id="evBody"></div><div class="dlg-foot"><span></span><button id="evClose">閉じる</button></div></dialog>
+<button id="newBtn" hidden></button>
+<script src="config.js"></script>
+<script src="calendar-core.js"></script>
+<script src="calendar.js"></script>
+</body>
+</html>

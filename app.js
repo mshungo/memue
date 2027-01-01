@@ -226,7 +226,7 @@ const setText = (name, o) => { texts.set(name, o); idb.put('texts', name, o); cl
 let retagTimer = null;
 const dropText = (name) => { texts.delete(name); idb.del('texts', name); };
 const saveFilesCache = () => lsSet('memue.files', JSON.stringify(files));
-const clearCaches = async () => { await idb.clear('texts'); lsSet('memue.files', null); lsSet(GCACHE, null); lsSet(GAUTO, null); lsSet('memue.diary.tpl', null); try { await caches.delete(PCACHE); } catch {} };
+const clearCaches = async () => { await idb.clear('texts'); lsSet('memue.files', null); lsSet(GCACHE, null); lsSet(GAUTO, null); lsSet('memue.diary.tpl', null); try { await caches.delete(PCACHE); } catch {} try { indexedDB.deleteDatabase('memue-cal'); } catch {} }; // memue-cal は予定の画面の控え
 
 const SORTS = {
   'mtime-desc': (a, b) => b.mtime - a.mtime,
@@ -330,8 +330,8 @@ $('logoutBtn').onclick = async () => {
 };
 
 async function startApp() {
-  const wantTasks = location.hash === '#tasks', wantMemo = location.hash === '#memo', wantDiary = location.hash === '#diary', wantDays = location.hash === '#days'; // アウトライナーの「タスク」「メモ」「日記を書く」から来た
-  if (wantTasks || wantMemo || wantDiary || wantDays) history.replaceState(null, '', location.pathname + location.search);
+  const wantTasks = location.hash === '#tasks', wantMemo = location.hash === '#memo', wantDiary = location.hash === '#diary', wantDays = location.hash === '#days', wantNew = location.hash === '#new'; // アウトライナーの「タスク」「メモ」「日記を書く」から来た
+  if (wantTasks || wantMemo || wantDiary || wantDays || wantNew) history.replaceState(null, '', location.pathname + location.search);
   setupPhoneBtn();
   if (phone) return startPhone(wantTasks);
   $('app').hidden = false;
@@ -345,6 +345,7 @@ async function startApp() {
   loadTasks().catch((e) => setStatus('タスクを読めません: ' + e.message, true));
   loadTags().catch((e) => { if (navigator.onLine) setStatus('タグを読めません: ' + e.message, true); });
   if (wantDiary) openDiary(); // 一覧を待たずに開く
+  if (wantNew) $('newBtn').click(); // 予定の画面でウィジェットの＋メモが押された
   if (wantDays && diaryUI) openDays();
   if (cached) { renderList(); if (h && files.some((f) => f.name === h)) openFile(h); else setStatus('更新を確認中…'); }
   const first = loadFiles().then(() => { if (!cur) setStatus(''); if (!cached && h && files.some((f) => f.name === h)) openFile(h); });
@@ -1511,16 +1512,18 @@ if ($('tagSel')) $('tagSel').onchange = () => {
   tagFilter = v; $('list').scrollTop = 0; renderList();
 };
 
-// ---------- アウトライナー（別ページ。データはそのページがブラウザ内に保存） ----------
+// ---------- アウトライナーと予定（別ページ。アウトライナーのデータはそのページがブラウザ内に保存） ----------
 // 移る前に、メモ・タスク・iPhone.md の書きかけを送っておく。履歴は積まない（戻るボタンで行き来がループしないように）
-$('outlinerBtn').onclick = async () => {
+async function leaveTo(page) {
   if (!(await flush())) return;
   if (cur) cur.dirty = false; // 破棄を選んだ場合に、離れるときの確認を二重に出さない
   if (ops.length) await saveTasks();
   if (gOps.length) await saveTags();
   if (phone) { writeDraft(); await phonePush(); }
-  location.replace('outliner.html');
-};
+  location.replace(page);
+}
+$('outlinerBtn').onclick = () => leaveTo('outliner.html');
+if ($('calBtn')) $('calBtn').onclick = () => leaveTo('calendar.html'); // 古い index.html がキャッシュから出た場合は無い
 
 if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});
 boot().catch((e) => { setStatus(e.message, true); if ($('app').hidden) { $('gate').hidden = false; $('gateErr').textContent = e.message; } });

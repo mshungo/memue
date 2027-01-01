@@ -1,0 +1,86 @@
+/* 予定の画面（色と部品の基本は style.css） */
+.cal { --hour: 46px; --axis: 40px; --late: #c2452f; }
+.cal header { flex-wrap: wrap; }
+.btn { border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; color: inherit; text-decoration: none; white-space: nowrap; text-align: center; }
+.btn:hover { background: var(--hover); }
+.btn.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+#views .btn { border-radius: 0; margin-left: -1px; }
+#views .btn:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+#views .btn:last-child { border-radius: 0 6px 6px 0; }
+#views .btn[aria-current] { background: var(--sel); border-color: var(--accent); position: relative; z-index: 1; font-weight: 600; }
+#move, #spans { display: flex; flex: none; }
+#move button, #spans button { border-radius: 0; margin-left: -1px; }
+#move button:first-child, #spans button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+#move button:last-child, #spans button:last-child { border-radius: 0 6px 6px 0; }
+#spans button[aria-pressed="true"] { background: var(--sel); border-color: var(--accent); position: relative; z-index: 1; font-weight: 600; }
+.cal #name { font-size: 17px; white-space: nowrap; }
+.cal #status { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#find { width: 150px; padding: 4px 10px; }
+
+/* 日・3日・週。見出しと終日の段は、時間の表と同じ枠の中で上に止める（列がずれないように） */
+#grid { flex: 1; min-height: 0; overflow-y: scroll; outline: 0; touch-action: pan-y; overscroll-behavior: contain; }
+.cols { display: grid; grid-template-columns: var(--axis) repeat(var(--n), minmax(0, 1fr)); }
+.top { position: sticky; top: 0; z-index: 3; background: var(--bg); border-bottom: 1px solid var(--line); }
+.dh { text-align: center; padding: 4px 0 2px; border: 0; border-radius: 0; font-size: 13px; line-height: 1.5; }
+.dh b { font-size: 17px; font-weight: 600; margin-right: 4px; }
+.dh.off { color: var(--danger); } .dh.sat { color: var(--accent); }
+.dh.now b { background: var(--accent); color: var(--accent-text); border-radius: 4px; padding: 0 5px; }
+.strip { max-height: 32vh; overflow-y: auto; scrollbar-width: none; padding-bottom: 3px; row-gap: 2px; grid-auto-rows: min-content; }
+.ev { --c: #4285f4; display: block; min-width: 0; text-align: left; border: 0; border-left: 4px solid var(--c); border-radius: 3px; background: color-mix(in srgb, var(--c) 17%, var(--bg)); padding: 1px 5px; font-size: 12.5px; line-height: 1.45; overflow: hidden; white-space: normal; cursor: pointer; }
+.ev:hover:not(:disabled) { background: color-mix(in srgb, var(--c) 28%, var(--bg)); }
+.strip .ev { margin: 0 2px; white-space: nowrap; text-overflow: ellipsis; }
+.strip .hol { background: none; border-left-color: transparent; color: var(--muted); } .strip .hol.off { color: var(--danger); }
+.strip .due { font-weight: 600; }
+.past { opacity: .55; }
+.body { position: relative; height: calc(var(--hour) * 24); background: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px var(--hour)); }
+.axis { position: relative; background: var(--bg); color: var(--muted); font-size: 11px; }
+.axis span { position: absolute; right: 6px; transform: translateY(-50%); line-height: 1; }
+.col { position: relative; border-left: 1px solid var(--line); }
+.col.now { background: color-mix(in srgb, var(--sel) 45%, transparent); }
+.col .ev { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; border: 1px solid var(--bg); border-left: 4px solid var(--c); }
+.col .ev small { display: block; color: var(--muted); font-size: 11px; }
+.col .pin { display: block; background: var(--bg); border-width: 0; border-left: 4px solid var(--c); border-top: 1px solid var(--c); border-radius: 0; font-size: 11px; line-height: 14px; padding: 0 4px; white-space: nowrap; text-overflow: ellipsis; }
+.col .short { display: block; white-space: nowrap; text-overflow: ellipsis; }
+.nowline { position: absolute; left: 0; right: 0; height: 2px; background: var(--late); z-index: 2; pointer-events: none; }
+
+/* 月。いつも6週分の高さにして、月を替えても動かない */
+#month { flex: 1; min-height: 0; display: grid; grid-template: auto repeat(6, minmax(0, 1fr)) / repeat(7, minmax(0, 1fr)); touch-action: pan-y; }
+#month .wd { text-align: center; font-size: 12px; color: var(--muted); padding: 2px 0; border-bottom: 1px solid var(--line); }
+.cell { display: flex; flex-direction: column; gap: 1px; border: 0; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); border-radius: 0; padding: 1px 2px; overflow: hidden; text-align: left; white-space: normal; cursor: pointer; }
+.cell:hover { background: var(--hover); }
+.cell.out { opacity: .45; }
+.cell .d { font-size: 12px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+.cell .d.off { color: var(--danger); } .cell .d.sat { color: var(--accent); }
+.cell.now .d b { background: var(--accent); color: var(--accent-text); border-radius: 4px; padding: 0 4px; }
+.cell .ev { flex: none; font-size: 11.5px; line-height: 16px; padding: 0 3px; border-left-width: 3px; white-space: nowrap; text-overflow: ellipsis; }
+.cell .ev.timed { background: none; }
+.cell .more { font-size: 11px; line-height: 14px; color: var(--muted); flex: none; }
+
+#found { list-style: none; margin: 0; flex: 1; min-height: 0; overflow-y: auto; padding: 8px max(12px, calc(50% - 380px)) 40px; }
+#found li { display: flex; gap: 12px; padding: 7px 8px; border-bottom: 1px solid var(--line); cursor: pointer; }
+#found li:hover { background: var(--hover); }
+#found time { flex: none; width: 10.5em; color: var(--muted); }
+#gate2 { flex: 1; text-align: center; padding: 20vh 16px; }
+#evDlg { width: min(520px, calc(100vw - 24px)); max-height: 82vh; }
+#evTitle { margin: 0 0 8px; font-size: 18px; border-left: 5px solid var(--c, #4285f4); padding-left: 9px; line-height: 1.45; overflow-wrap: anywhere; }
+#evBody p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#evBody .note { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+#evBody a { color: var(--accent); }
+
+@media (max-width: 760px) {
+  .cal { --axis: 30px; --hour: 52px; }
+  .cal header { gap: 6px; }
+  .cal #name { order: 0; flex: 1; font-size: 16px; } .cal #status { order: 1; flex: 0 1 auto; width: auto; }
+  #spans { order: 2; } #find { order: 3; flex: 1 1 40px; width: auto; font-size: 16px; }
+  /* 検索は小さくしておき、使っている間だけ1行目いっぱいに広げる（下の段は動かない） */
+  #find::placeholder { font-size: 13px; } .cal header { position: relative; }
+  #find:focus, #find:not(:placeholder-shown) { position: absolute; z-index: 6; left: 8px; right: 8px; top: 8px; }
+  #spans [data-v="week"] { display: none; }
+  #spans button, #move button { padding: 5px 9px; }
+  .cal #nav { order: 10; } #views .btn { flex: 1 1 auto; } #nav .btn { padding: 5px 5px; }
+  .axis span { right: 4px; font-size: 10px; }
+  .cell .ev { font-size: 10px; line-height: 14px; padding: 0 1px 0 2px; border-left-width: 2px; text-overflow: clip; }
+}
+@media (min-width: 761px) { #spans [data-v="three"] { display: none; } }
+@media (max-width: 420px) { #nav .btn { font-size: 12px; padding: 6px 3px; } }
+@media (max-width: 365px) { #find:focus, #find:not(:placeholder-shown) { position: static; } } /* 検索が2行目に回る幅では広げない */
