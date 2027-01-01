@@ -31,12 +31,12 @@
     <div id="gate2" hidden><p id="gateText"></p><button id="gateBtn" class="primary"></button></div>
   </main>
 </div>
-<dialog id="evDlg" aria-labelledby="evTitle"><h2 id="evTitle"></h2><div id="evBody"></div><div class="dlg-foot"><button id="evDel" class="danger" hidden>削除</button><span></span><button id="evEdit" hidden>直す</button><button id="evClose">閉じる</button></div></dialog>
+<dialog id="evDlg" aria-labelledby="evTitle"><h2 id="evTitle"></h2><div id="evBody"></div><div id="evTools" hidden><div id="evColors" class="dots" role="radiogroup" aria-label="色"></div><div class="dlg-foot"><button id="evDel" class="danger">削除</button><span></span><button id="evMore">詳しく</button></div></div></dialog>
 <dialog id="edDlg" aria-label="予定を直す"><form id="edForm" method="dialog">
   <input id="fTitle" aria-label="題" placeholder="題" autocomplete="off">
   <div class="fr"><label class="ck"><input id="fAll" type="checkbox">終日</label></div>
   <div class="fr"><input id="fD1" type="date" aria-label="始まりの日" required><input id="fT1" type="time" aria-label="始まりの時刻"><span>–</span><input id="fD2" type="date" aria-label="終わりの日" required><input id="fT2" type="time" aria-label="終わりの時刻"></div>
-  <div class="fr" id="fColors" role="radiogroup" aria-label="色"></div>
+  <div class="fr dots" id="fColors" role="radiogroup" aria-label="色"></div>
   <input id="fPlace" aria-label="場所" placeholder="場所" autocomplete="off">
   <div class="fr"><select id="fRule" aria-label="繰り返し"></select><span id="fDays"></span><label id="fUntilBox" class="ck">最後の日<input id="fUntil" type="date"></label></div>
   <div class="fr" id="fAlarms"></div>

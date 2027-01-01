@@ -185,6 +185,7 @@ function chip(o, cls) {
   b.occ = o; b.onclick = (e) => { e.stopPropagation(); detail(o); }; if (window.calChip) calChip(b, o); return b;
 }
 function render() {
+  if (window.calInk && calInk()) return; // 予定の中に書いている間は描き直さない（閉じたときに描く）
   if (window.calHold) calHold();
   const m = mode(), [a, z] = range();
   $('gate2').hidden = true; const q = $('find').value.trim();
@@ -282,10 +283,8 @@ function detail(o) {
   if (e.place) out.push(linked(e.place)); if (e.rule) out.push(el('p', 'muted', ruleText(e.rule)));
   if (e.alarm) out.push(el('p', 'muted', '通知：' + alarmText(o))); if (e.guests) out.push(el('p', 'muted', '相手：' + e.guests.join('、'))); if (e.link) out.push(linked(e.link));
   if (e.cal) out.push(el('p', 'muted', 'カレンダー：' + e.cal)); if (e.note) { const n = linked(e.note); n.classList.add('note'); out.push(n); }
-  $('evBody').replaceChildren(...out); if (window.calDetail) calDetail(o); $('evDlg').showModal();
-}
-$('evClose').onclick = () => $('evDlg').close();
-$('evDlg').onclick = (e) => { if (e.target === $('evDlg')) $('evDlg').close(); };
+  $('evBody').replaceChildren(...out); calOpen(o);
+} // 吹き出しの出し入れは calendar-edit.js
 
 // ---------- 検索（このときだけ全部の月を読む） ----------
 let findT = 0;
@@ -305,7 +304,7 @@ async function search() {
 $('find').oninput = () => { clearTimeout(findT); findT = setTimeout(search, 150); };
 
 // ---------- 操作 ----------
-function go(d, v) { day = d; if (v) { view = v; lsSet('memue.cal.view', v); } if ($('find').value) $('find').value = ''; show(); }
+function go(d, v) { if (window.calDone && !calDone()) return; day = d; if (v) { view = v; lsSet('memue.cal.view', v); } if ($('find').value) $('find').value = ''; show(); }
 function step(k) { if (mode() === 'month') return go(monthOf(day, k) + '-01'); const [a, z] = range(); go(C.str(C.num(day) + k * (z - a + 1))); }
 $('prev').onclick = () => step(-1); $('next').onclick = () => step(1); $('today').onclick = () => { scrolled = false; go(nowTokyo().slice(0, 10)); };
 for (const b of $('spans').children) b.onclick = () => go(day, b.dataset.v);

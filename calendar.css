@@ -61,7 +61,14 @@
 #found li:hover { background: var(--hover); }
 #found time { flex: none; width: 10.5em; color: var(--muted); }
 #gate2 { flex: 1; text-align: center; padding: 20vh 16px; }
-#evDlg { width: min(520px, calc(100vw - 24px)); max-height: 82vh; }
+/* 吹き出し。予定の横（スマホでは上か下）に出す。位置は calendar-edit.js が決める */
+#evDlg, #edDlg, #scDlg { position: fixed; inset: auto; margin: 0; }
+#evDlg, #edDlg { z-index: 20; overflow: visible; padding: 12px 14px; box-shadow: 0 6px 24px rgba(0,0,0,.22); }
+#evDlg { width: min(330px, calc(100vw - 16px)); } #evBody { max-height: 46vh; overflow-y: auto; }
+:is(#evDlg, #edDlg)[data-side]:not([data-side=""])::after { content: ""; position: absolute; width: 10px; height: 10px; background: inherit; border: 1px solid var(--line); border-width: 1px 0 0 1px; }
+[data-side="right"]::after { left: -6px; top: var(--ty); transform: rotate(-45deg); } [data-side="left"]::after { right: -6px; top: var(--ty); transform: rotate(135deg); }
+[data-side="below"]::after { top: -6px; left: var(--tx); transform: rotate(45deg); } [data-side="above"]::after { bottom: -6px; left: var(--tx); transform: rotate(225deg); }
+#evTools { margin-top: 10px; } #evTools .dlg-foot { margin-top: 10px; } .dots, .fr.dots { display: flex; flex-wrap: wrap; gap: 5px; } .dots button { width: 20px; height: 20px; padding: 0; background: var(--c); border: 2px solid var(--bg); } .dots button[aria-checked="true"] { outline: 2px solid var(--text); }
 #evTitle { margin: 0 0 8px; font-size: 18px; border-left: 5px solid var(--c, #4285f4); padding-left: 9px; line-height: 1.45; overflow-wrap: anywhere; }
 #evBody p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 #evBody .note { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
@@ -94,19 +101,21 @@
 .editable #grid, .editable #month { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .editable .col { cursor: cell; }
 .editable .col .ev.grip::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 7px; cursor: ns-resize; }
+.ink, .col .ink { z-index: 4; cursor: text; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,.25); outline: 2px solid var(--c); outline-offset: -1px; } .ev.open { outline: 2px solid var(--c); outline-offset: -1px; }
+.ink textarea { display: block; flex: 1; width: 100%; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; outline: 0; background: none; color: inherit; font: inherit; line-height: inherit; resize: none; overflow: hidden; user-select: text; -webkit-user-select: text; }
+:is(.strip, .cell) .ink textarea { height: 1.45em; white-space: nowrap; }
 .lift { opacity: .35; } .fresh { outline: 2px solid var(--accent); outline-offset: -1px; }
 .ghost { position: absolute; left: 0; right: 2px; z-index: 2; pointer-events: none; background: color-mix(in srgb, var(--c) 40%, var(--bg)); border-left: 4px solid var(--c); border-radius: 3px; padding: 1px 5px; font-size: 12.5px; line-height: 1.4; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
 .ghost b { display: block; font-size: 13px; }
 .dh.drop, .cell.drop { background: var(--sel); box-shadow: inset 0 0 0 2px var(--accent); }
 body.dragging { cursor: grabbing; }
-#edDlg { width: min(560px, calc(100vw - 16px)); max-height: 92vh; overflow-y: auto; padding: 14px 16px; }
-#edForm { display: flex; flex-direction: column; gap: 9px; } #edForm > input, #edForm textarea { width: 100%; } #edForm textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; resize: vertical; }
-#fTitle { font-size: 17px; font-weight: 600; } .fr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; } .ck { display: flex; align-items: center; gap: 5px; }
+#edDlg { width: min(520px, calc(100vw - 16px)); }
+#edForm { display: flex; flex-direction: column; gap: 9px; max-height: min(78vh, 620px, calc(var(--seen, 100vh) - 44px)); overflow-y: auto; padding: 2px; } #edForm > input, #edForm textarea { width: 100%; } #edForm textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; resize: vertical; }
+#fTitle { font-size: 17px; font-weight: 600; } .fr:not(.dots) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; } .ck { display: flex; align-items: center; gap: 5px; }
 #edForm .err { margin: 0; } #edForm input[type="date"], #edForm input[type="time"] { padding: 4px 6px; }
-#fColors button { width: 30px; height: 26px; padding: 0; background: var(--c); border: 2px solid var(--bg); } #fColors button[aria-checked="true"] { outline: 2px solid var(--text); }
 #fDays { display: flex; gap: 2px; } #fDays button { padding: 2px 6px; } #fDays button[aria-pressed="true"] { background: var(--sel); border-color: var(--accent); font-weight: 600; }
 #fAlarms button { font-size: 13px; padding: 2px 8px; }
-#scDlg { width: min(320px, calc(100vw - 32px)); } #scBtns { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; } #scBtns button { padding: 8px; }
+#scDlg { width: min(260px, calc(100vw - 32px)); } #scDlg::backdrop { background: rgba(0,0,0,.12); } #scBtns { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; } #scBtns button { padding: 8px; }
 @media (max-width: 760px) {
   #foot { padding: 6px 8px; } #quickBox { flex-basis: 100%; } #quick { flex: 1; font-size: 16px; }
   #hint { position: absolute; bottom: 100%; left: 8px; right: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 10px; z-index: 4; } #hint:empty { display: none; }
