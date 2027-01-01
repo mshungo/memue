@@ -89,7 +89,8 @@
   .cell .ev { font-size: 10px; line-height: 14px; padding: 0 1px 0 2px; border-left-width: 2px; text-overflow: clip; }
 }
 @media (min-width: 761px) { #spans [data-v="three"] { display: none; } }
-@media (max-width: 420px) { #nav .btn { font-size: 12px; padding: 6px 3px; } }
+@media (max-width: 460px) { #nav .btn { font-size: 12px; padding: 6px 3px; } }
+@media (max-width: 350px) { #nav .btn { font-size: 11px; padding: 7px 1px; } }
 @media (max-width: 365px) { #find:focus, #find:not(:placeholder-shown) { position: static; } } /* 検索が2行目に回る幅では広げない */
 
 /* 下の段：練習の切り替えと、直すときの道具 */

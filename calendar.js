@@ -8,7 +8,7 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 const WD = '日月火水木金土', narrow = matchMedia('(max-width: 760px)');
-const COLORS = { 1: '#7986cb', 2: '#33b679', 3: '#8e24aa', 4: '#e67c73', 5: '#f6bf26', 6: '#f4511e', 7: '#039be5', 8: '#616161', 9: '#3f51b5', 10: '#0b8043', 11: '#d50000' };
+const COLORS = C.COLORS;
 const colorOf = (e) => COLORS[e.color] || '#4285f4';
 const setStatus = (s, bad) => { $('status').textContent = s; $('status').title = s; $('status').classList.toggle('bad', !!bad); };
 // 予定は日本時間で書いてあるので、「いま」も日本時間で出す
@@ -178,7 +178,7 @@ async function sync() { // 版を確かめ、変わったものだけ読み直�
   if (!queue.length) setStatus(''); await show(); flush();
 }
 const head = (d) => { const w = C.wd(d); return { w, s: C.str(d) }; };
-const isDue = (e) => /^\s*[【[（(]?\s*(〆切|〆|締切|締め切り|しめきり)/.test(e.title);
+const isDue = C.isDue;
 function chip(o, cls) {
   const b = el('button', 'ev ' + (cls || ''), o.ev.title || '（無題）'); b.style.setProperty('--c', colorOf(o.ev)); b.title = o.ev.title;
   if (o.end <= nowTokyo().slice(0, o.end.length)) b.classList.add('past');

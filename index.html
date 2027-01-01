@@ -66,6 +66,7 @@
     <header>
       <button id="menuBtn" title="一覧">☰</button>
       <input id="title" spellcheck="false" placeholder="ファイル名" disabled>
+      <span id="homeHead"></span>
       <span id="tasksHead">タスク</span>
       <span id="daysHead">日記</span>
       <div id="dayHead"><button id="dayPrev" title="前の日記" aria-label="前の日記">‹</button><span id="dayName"></span><button id="dayNext" title="次の日記" aria-label="次の日記">›</button></div>
@@ -73,7 +74,7 @@
       <button id="backBtn" title="iPhone.md に戻る">iPhone に戻る</button>
       <button id="modeBtn"></button>
       <button id="delBtn" title="削除" disabled>削除</button>
-      <div id="nav"><button id="diaryBtn" class="primary" title="今日の日記を開いて書く">日記を書く</button><nav id="views" aria-label="表示の切り替え"><button id="memoBtn" title="最新のメモを開く" aria-pressed="true">メモ</button><button id="daysBtn" title="カレンダーと日記の一覧" aria-pressed="false">日記</button><button id="calBtn" title="予定" aria-pressed="false">予定</button><button id="tasksBtn" title="タスクの一覧" aria-pressed="false">タスク</button><button id="outlinerBtn" title="アウトライナーを開く" aria-pressed="false">アウトライナー</button></nav></div>
+      <div id="nav"><button id="diaryBtn" class="primary" title="今日の日記を開いて書く">日記を書く</button><nav id="views" aria-label="表示の切り替え"><button id="homeBtn" title="予定・タスク・メモの一覧" aria-label="ホーム" aria-pressed="false"><span>ホーム</span><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1.8 7.8 8 2.4l6.2 5.4M3.6 6.6v7h8.8v-7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button><button id="memoBtn" title="最新のメモを開く" aria-pressed="true">メモ</button><button id="daysBtn" title="カレンダーと日記の一覧" aria-pressed="false">日記</button><button id="calBtn" title="予定" aria-pressed="false">予定</button><button id="tasksBtn" title="タスクの一覧" aria-pressed="false">タスク</button><button id="outlinerBtn" title="アウトライナーを開く" aria-pressed="false">アウトライナー</button></nav></div>
     </header>
     <div id="tagRow" aria-label="このメモのタグ" hidden></div>
     <div id="dayTools" aria-label="この日の日記" hidden>
@@ -91,6 +92,11 @@
       <article id="pv" class="md"></article>
     </div>
     <div id="empty">メモを選択するか、「＋ 新規」で作成してください</div>
+    <div id="home">
+      <section aria-labelledby="hCalHead"><div class="hhead"><h2 id="hCalHead">予定</h2><button id="hCalAll">すべて見る</button></div><div id="hCal"></div></section>
+      <section aria-labelledby="hTaskHead"><div class="hhead"><h2 id="hTaskHead">タスク</h2><button id="hTaskAll">すべて見る</button></div><nav id="hBoards" aria-label="ボード"></nav><input id="hTaskNew" autocomplete="off" spellcheck="false" enterkeyhint="done"><ul id="hTasks"></ul></section>
+      <section aria-labelledby="hMemoHead"><div class="hhead"><h2 id="hMemoHead">メモ</h2><button id="hNew" class="primary">＋ 新規</button><button id="hMemoAll">すべて見る</button></div><ul id="hMemos"></ul></section>
+    </div>
     <section id="tasks">
       <nav id="boards" aria-label="ボード"></nav>
       <input id="taskNew" placeholder="タスクを追加（Enter）" autocomplete="off" spellcheck="false">
@@ -122,6 +128,7 @@
 <script src="vendor/marked.js"></script>
 <script src="vendor/purify.js"></script>
 <script src="config.js"></script>
+<script src="calendar-core.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

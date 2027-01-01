@@ -157,6 +157,12 @@ const dropboxBackend = {
     try { const m = await rpc('files/get_metadata', { path: pathOf(name) }); return m['.tag'] === 'file' ? { name: m.name, rev: m.rev, mtime: Date.parse(m.client_modified || m.server_modified) } : null; }
     catch (e) { if (e.status === 409) return null; throw e; }
   },
+  async calVersions() { // 予定のフォルダにあるファイルの版
+    let r = await rpc('files/list_folder', { path: pathOf(CAL_DIR), limit: 2000 }); const all = r.entries;
+    while (r.has_more) { r = await rpc('files/list_folder/continue', { cursor: r.cursor }); all.push(...r.entries); }
+    return new Map(all.map((e) => [e.name.normalize('NFC'), e.rev]));
+  },
+  async calRead(name) { return (await dbx('https://content.dropboxapi.com/2/files/download', { method: 'POST', headers: { 'Dropbox-API-Arg': headerJson({ path: pathOf(CAL_DIR + '/' + name) }) } })).text(); },
   async putPhoto(name, blob) {
     await dbx('https://content.dropboxapi.com/2/files/upload', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': headerJson({ path: pathOf(PHOTO_DIR + '/' + name), mode: 'add', autorename: false, mute: true }) }, body: blob });
   },
@@ -203,6 +209,12 @@ function localBackend(dir) {
     },
     remove: (name) => dir.removeEntry(name),
     async stat(name) { const f = await fileOf(name); return f ? { name, rev: revOf(f), mtime: f.lastModified } : null; },
+    async calVersions(names) {
+      const d = await dir.getDirectoryHandle(CAL_DIR), out = new Map();
+      await Promise.all(names.map(async (n) => { try { out.set(n, revOf(await (await d.getFileHandle(n)).getFile())); } catch (e) { if (e.name !== 'NotFoundError') throw e; } }));
+      return out;
+    },
+    async calRead(name) { return (await (await (await dir.getDirectoryHandle(CAL_DIR)).getFileHandle(name)).getFile()).text(); },
     async putPhoto(name, blob) {
       const p = await dir.getDirectoryHandle(PHOTO_DIR, { create: true });
       let old = true; try { await p.getFileHandle(name); } catch (e) { if (e.name !== 'NotFoundError') throw e; old = false; }
@@ -330,8 +342,8 @@ $('logoutBtn').onclick = async () => {
 };
 
 async function startApp() {
-  const wantTasks = location.hash === '#tasks', wantMemo = location.hash === '#memo', wantDiary = location.hash === '#diary', wantDays = location.hash === '#days', wantNew = location.hash === '#new'; // アウトライナーの「タスク」「メモ」「日記を書く」から来た
-  if (wantTasks || wantMemo || wantDiary || wantDays || wantNew) history.replaceState(null, '', location.pathname + location.search);
+  const wantTasks = location.hash === '#tasks', wantMemo = location.hash === '#memo', wantDiary = location.hash === '#diary', wantDays = location.hash === '#days', wantNew = location.hash === '#new', wantHome = !location.hash || location.hash === '#home'; // アウトライナーの「タスク」「メモ」「日記を書く」から来た
+  if (wantTasks || wantMemo || wantDiary || wantDays || wantNew || wantHome) history.replaceState(null, '', location.pathname + location.search);
   setupPhoneBtn();
   if (phone) return startPhone(wantTasks);
   $('app').hidden = false;
@@ -340,18 +352,19 @@ async function startApp() {
   $('sort').value = sortKey;
   const h = decodeURIComponent(location.hash.slice(1));
   try { files = JSON.parse(lsGet('memue.files') || '[]'); } catch { files = []; }
+  if (wantHome) showHome(); // 名前だけで先に出し、書き出しは本文の控えがそろってから入れる
+  loadTasks().catch((e) => setStatus('タスクを読めません: ' + e.message, true));
   for (const [k, v] of await idb.all('texts')) texts.set(k, v);
   const cached = files.length > 0;
-  loadTasks().catch((e) => setStatus('タスクを読めません: ' + e.message, true));
   loadTags().catch((e) => { if (navigator.onLine) setStatus('タグを読めません: ' + e.message, true); });
   if (wantDiary) openDiary(); // 一覧を待たずに開く
   if (wantNew) $('newBtn').click(); // 予定の画面でウィジェットの＋メモが押された
   if (wantDays && diaryUI) openDays();
   if (cached) { renderList(); if (h && files.some((f) => f.name === h)) openFile(h); else setStatus('更新を確認中…'); }
-  const first = loadFiles().then(() => { if (!cur) setStatus(''); if (!cached && h && files.some((f) => f.name === h)) openFile(h); });
+  const first = loadFiles().then(() => { if (!cur) setStatus(''); if (!cached && h && files.some((f) => f.name === h)) openFile(h); else if (h && !cur && !tasksOpen() && !inDiary()) showHome(); });
   if (!cached) await first; else first.catch(async (e) => { if (backend.exists && !(await backend.exists())) folderLost(); else setStatus(navigator.onLine ? e.message : 'オフラインです', true); });
-  setInterval(() => { if (!document.hidden) loadFiles().catch(() => {}); }, backend.refreshMs);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) loadFiles().catch(() => {}); });
+  const again = () => { if (document.hidden) return; loadFiles().catch(() => {}); if (homeOpen()) loadHomeCal(); };
+  setInterval(again, backend.refreshMs); document.addEventListener('visibilitychange', again);
   if (wantMemo) openLatest();
   if (wantDays && inDiary() && !cur && !narrow.matches) first.then(openDays, () => {}); // 手元に一覧が無かったとき
 }
@@ -404,6 +417,7 @@ function fmtDate(ms) {
   if (d.toDateString() === n.toDateString()) return p(d.getHours()) + ':' + p(d.getMinutes());
   return (d.getFullYear() === n.getFullYear() ? '' : d.getFullYear() + '/') + (d.getMonth() + 1) + '/' + d.getDate();
 }
+const memoSub = (f) => { const t = texts.get(f.name); return t ? (DATED.test(f.name) && firstLine(t.text.replace(/^#[^\n]*/, ''))) || firstLine(t.text) || '（空）' : ''; }; // 日付のメモは、見出し（日付）でなく書いたことを出す
 function renderList() {
   const q = $('q').value.trim().toLowerCase();
   const ul = $('list'), top = ul.scrollTop; ul.textContent = '';
@@ -412,7 +426,7 @@ function renderList() {
   if (phone) { const i = sorted.findIndex((f) => f.name === PHONE_FILE); if (i > 0) sorted.unshift(...sorted.splice(i, 1)); } // iPhone.md をいちばん上に
   for (const f of sorted) {
     if (isDiary(f.name) || !tagShown(f.name)) continue; // 日記は日記の画面に出す
-    const t = texts.get(f.name), tg = tagsOf(f.name); let sub = t ? (DATED.test(f.name) && firstLine(t.text.replace(/^#[^\n]*/, ''))) || firstLine(t.text) || '（空）' : ''; // 日付のメモは、見出し（日付）でなく書いたことを出す
+    const t = texts.get(f.name), tg = tagsOf(f.name); let sub = memoSub(f);
     if (q) {
       const i = t ? t.text.toLowerCase().indexOf(q) : -1;
       if (i < 0 && !f.name.toLowerCase().includes(q) && !tg.some((x) => x.toLowerCase().includes(q))) continue;
@@ -428,7 +442,7 @@ function renderList() {
   ul.scrollTop = top;
   if (inDiary()) n = files.filter((f) => isDiary(f.name)).length;
   $('count').textContent = n + ' 件 · ' + backend.label + (indexing ? '（読み込み中…）' : '');
-  renderTagSel(); renderDiary();
+  renderTagSel(); renderDiary(); renderHomeMemos();
 }
 $('q').oninput = renderList;
 $('sort').onchange = () => { sortKey = $('sort').value; lsSet('memue.sort', sortKey); $('list').scrollTop = 0; renderList(); };
@@ -446,6 +460,7 @@ function render() {
   for (const a of $('pv').querySelectorAll('a[href]')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
 }
 async function openFile(name, keepScroll) {
+  homeOff();
   if (cur && cur.name === name) { setDiary(isDiary(name)); renderList(); return; }
   if (phone && name === PHONE_FILE) return openPhone();
   if (!(await flush())) return;
@@ -482,7 +497,7 @@ async function openLatest() {
   await open();
   const was = cur;
   try { await loadFiles(); } catch { return; }
-  if (cur && was && cur.name === was.name && !cur.dirty && !tasksOpen() && !inDiary()) await open();
+  if (cur && was && cur.name === was.name && !cur.dirty && !tasksOpen() && !homeOpen() && !inDiary()) await open();
 }
 function closeFile() {
   cur = null; clearTimeout(saveTimer);
@@ -588,7 +603,7 @@ function setMode(m) {
 }
 $('modeBtn').onclick = () => setMode(isPreview() ? 'edit' : 'preview');
 $('menuBtn').onclick = () => {
-  if (inDiary() && !tasksOpen()) return openDays(); // 日記では、カレンダーと一覧に戻る
+  if (inDiary() && !tasksOpen() && !homeOpen()) return openDays(); // 日記では、カレンダーと一覧に戻る
   document.body.classList.toggle('menu');
   if (phone && document.body.classList.contains('menu')) loadFiles().catch(() => {}); // iPhone 表示では、一覧は開いたときだけ読む
 };
@@ -596,7 +611,7 @@ $('scrim').onclick = () => document.body.classList.remove('menu');
 addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
   if (mod && k === 's') { e.preventDefault(); save(); return; }
-  if (mod && k === 'e' && cur && !tasksOpen() && !phone) { e.preventDefault(); setMode(isPreview() ? 'edit' : 'preview'); }
+  if (mod && k === 'e' && cur && !tasksOpen() && !homeOpen() && !phone) { e.preventDefault(); setMode(isPreview() ? 'edit' : 'preview'); }
 });
 
 // ---------- iPhone 表示（1枚のメモ iPhone.md だけを書く軽い表示） ----------
@@ -837,8 +852,8 @@ function askQuestion() { // 今日の問い。日付で決まり、答えない�
 
 // --- 画面の切り替え ---
 function pressViews() {
-  const v = tasksOpen() ? 'tasksBtn' : inDiary() ? 'daysBtn' : 'memoBtn';
-  for (const id of ['memoBtn', 'daysBtn', 'tasksBtn']) if ($(id)) $(id).setAttribute('aria-pressed', String(id === v));
+  const v = homeOpen() ? 'homeBtn' : tasksOpen() ? 'tasksBtn' : inDiary() ? 'daysBtn' : 'memoBtn';
+  for (const id of ['homeBtn', 'memoBtn', 'daysBtn', 'tasksBtn']) if ($(id)) $(id).setAttribute('aria-pressed', String(id === v));
 }
 function setDiary(on, home) { // home は狭い画面だけ：カレンダーと一覧を出す
   document.body.classList.toggle('diary', !!on && diaryUI);
@@ -1208,6 +1223,7 @@ const composing = (e) => e.isComposing || e.keyCode === 229; // 日本語の変�
 function setBoard(b) { board = b; lsSet('memue.tasks.board', b); }
 // b を渡すとそのボードを開く（Android のウィジェットから showTasks(true, "あとで") のように呼ぶ）
 function showTasks(on, b) {
+  homeOff();
   if (b) setBoard(String(b));
   if (on === tasksOpen()) { if (on && b) renderTasks(); return; }
   document.body.classList.toggle('tasks', on);
@@ -1238,6 +1254,7 @@ addEventListener('resize', () => {
   if (a && a.classList.contains('tx') && a.classList.contains('open')) fitTx(a);
 });
 function renderTasks(focusId) {
+  renderHomeTasks();
   const b = curBoard();
   const mine = T.list.filter((t) => t.b === b);
   const open = mine.filter((t) => !t.done), done = mine.filter((t) => t.done); // 完了は新しく済ませたものが上
@@ -1511,6 +1528,139 @@ if ($('tagSel')) $('tagSel').onchange = () => {
   if (v === '!edit') { $('tagSel').value = tagFilter; return editTags(); }
   tagFilter = v; $('list').scrollTop = 0; renderList();
 };
+
+// ---------- ホーム（body.home のときだけ、予定・タスク・メモを一画面に出す。開いたとき最初に出る） ----------
+// どの欄も、端末に残っている控えを先に出し、裏で新しいものを取りに行く。中身が同じなら描き直さない。
+// 予定は見るだけ。読むのは今日から7日分にかかる月と、通し・祝日のファイルだけで、控えは予定の画面と同じ場所（memue-cal）に置く。
+const CAL_DIR = '予定', CAL_ALWAYS = ['通し.jsonl', '祝日.jsonl'];
+const homeOpen = () => document.body.classList.contains('home');
+const nowTokyo = () => new Date(Date.now() + 9 * 36e5).toISOString().slice(0, 16); // 予定は日本時間で書いてある
+const hCal = new Map(), hSig = {}; // hCal: ファイル名 → { rev, evs } / hSig: 欄ごとの、いま出している中身
+let hQueue = [], hJob = null, hErr = '', hTicked = new Set(), hOrder = [];
+const calStore = (() => {
+  let dbp = null;
+  const open = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('memue-cal', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('files');
+    r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); dbp = null; }; res(r.result); }; r.onerror = () => { dbp = null; rej(r.error); };
+  }));
+  const run = async (mode, op) => { try { const q = op((await open()).transaction('files', mode).objectStore('files')); return await new Promise((res, rej) => { q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); } catch { return undefined; } };
+  return { get: (k) => run('readonly', (s) => s.get(k)), put: (k, v) => run('readwrite', (s) => s.put(v, k)) };
+})();
+
+function showHome() {
+  if (phone || !$('home')) return;
+  if (cur && cur.dirty) save();
+  if (document.activeElement) document.activeElement.blur();
+  document.body.classList.remove('tasks', 'menu'); document.body.classList.add('home');
+  hTicked.clear(); hOrder = [];
+  history.replaceState(null, '', location.pathname + location.search); document.title = 'Memue';
+  pressViews(); renderHome(); loadHomeCal();
+}
+function homeOff() {
+  if (!homeOpen()) return;
+  document.body.classList.remove('home');
+  if (cur) { history.replaceState(null, '', '#' + encodeURIComponent(cur.name)); document.title = bare(cur.name) + ' — Memue'; }
+  pressViews();
+}
+function renderHome() { renderHomeCal(); renderHomeTasks(); renderHomeMemos(); }
+function paint(id, data, nodes) { // 中身が変わったときだけ入れ替える
+  const sig = JSON.stringify(data); if (hSig[id] === sig) return;
+  hSig[id] = sig; $(id).replaceChildren(...nodes());
+}
+
+// --- 予定 ---
+function homeFiles(today) { const C = MemueCal; return [...new Set([today.slice(0, 7), C.str(C.num(today) + 6).slice(0, 7)])].map((m) => m + '.jsonl').concat(CAL_ALWAYS); }
+function loadHomeCal() {
+  if (hJob || !window.MemueCal) return hJob;
+  return hJob = (async () => {
+    const names = homeFiles(nowTokyo().slice(0, 10));
+    hQueue = (await calStore.get('queue')) || []; // 予定の画面で直して、まだ送れていない分
+    await Promise.all(names.map(async (n) => { if (hCal.has(n)) return; const c = await calStore.get(n); if (c && c.text != null) hCal.set(n, { rev: c.rev, evs: MemueCal.parse(c.text) }); }));
+    renderHomeCal();
+    const now = await backend.calVersions(names);
+    await Promise.all(names.map(async (n) => {
+      const rev = now.get(n) || null, have = hCal.get(n);
+      if (!rev) { hCal.set(n, { rev: null, evs: [] }); return; }
+      if (have && have.rev === rev) return;
+      const text = await backend.calRead(n); hCal.set(n, { rev, evs: MemueCal.parse(text) }); calStore.put(n, { rev, text });
+    }));
+    hErr = '';
+  })().catch((e) => { hErr = !navigator.onLine && backend.kind !== 'local' ? '' : notFound(e) ? '予定のフォルダがない' : '予定を読めない（' + (e instanceof TypeError ? 'つながらない' : e.message) + '）'; }).finally(() => { hJob = null; renderHomeCal(); });
+}
+function renderHomeCal() {
+  if (!homeOpen() || !window.MemueCal) return;
+  const C = MemueCal, now = nowTokyo(), today = now.slice(0, 10), a = C.num(today), n = narrow.matches ? 2 : 7, names = homeFiles(today), all = [], off = new Map();
+  $('homeHead').textContent = `${+today.slice(0, 4)}年${+today.slice(5, 7)}月${+today.slice(8)}日（${WD[C.wd(a)]}）`;
+  for (const f of names) for (const ev of C.apply((hCal.get(f) || { evs: [] }).evs, f, hQueue)) for (const o of C.expand(ev, today, C.str(a + n - 1))) {
+    if (f !== CAL_ALWAYS[1]) all.push(o); else if (ev.off || !off.has(o.start)) off.set(o.start, { t: ev.title, off: !!ev.off });
+  }
+  all.sort(C.cmp);
+  const next = all.find((o) => !C.allDay(o) && o.end > now), rank = (o) => (C.isDue(o.ev) ? 0 : C.allDay(o) ? 1 : 2), days = [];
+  for (let d = a; d < a + n; d++) {
+    const k = C.str(d), hol = off.get(k), list = all.filter((o) => C.num(o.start) <= d && C.lastDay(o) >= d).sort((x, y) => rank(x) - rank(y) || C.cmp(x, y));
+    if (!list.length && !hol && d > a + 1) continue;
+    days.push({
+      k, hol: hol ? hol.t : '', red: C.wd(d) === 0 || !!(hol && hol.off), sat: C.wd(d) === 6, name: ['今日', '明日'][d - a] || '',
+      list: list.map((o) => ({ t: o.ev.title || '（無題）', c: C.COLORS[o.ev.color] || '#4285f4', p: o.ev.place || '', past: o.end <= now.slice(0, o.end.length), next: o === next,
+        h: C.allDay(o) ? '' : C.num(o.start) === d ? o.start.slice(11) + (C.lastDay(o) === d ? '–' + o.end.slice(11) : '–') : C.lastDay(o) === d ? '–' + o.end.slice(11) : '' })),
+    });
+  }
+  const ready = names.some((f) => hCal.has(f)) || !!hErr;
+  paint('hCal', ready && [days, hErr], () => !ready ? [] : [...days.flatMap((x) => {
+    const go = () => leaveTo('calendar.html#' + x.k), h = el('button', 'hday' + (x.red ? ' red' : x.sat ? ' sat' : '')); h.onclick = go;
+    if (x.name) h.append(el('b', '', x.name)); h.append(`${+x.k.slice(5, 7)}/${+x.k.slice(8)}（${WD[C.wd(C.num(x.k))]}）`); if (x.hol) h.append(el('span', '', x.hol));
+    return [h, ...(x.list.length ? x.list.map((o) => {
+      const b = el('button', 'hev' + (o.past ? ' past' : '') + (o.next ? ' next' : '')); b.style.setProperty('--c', o.c); b.onclick = go;
+      if (o.h) b.append(el('time', '', o.h)); const s = el('span', '', o.t); if (o.p) s.append(el('small', '', o.p)); b.append(s); return b;
+    }) : [el('p', 'muted', '予定なし')])];
+  }), ...(hErr ? [el('p', 'err', hErr)] : [])]);
+}
+
+// --- タスク ---
+function renderHomeTasks() {
+  if (!homeOpen()) return;
+  const b = curBoard(), at = (t) => { const i = hOrder.indexOf(t.id); return i < 0 ? Infinity : i; };
+  // ここで済ませたものは、ホームを離れるまで線を引いて残す（押し間違いを戻せるように。並びも動かさない）
+  const mine = T.list.filter((t) => t.b === b && (!t.done || hTicked.has(t.id))).sort((x, y) => { const i = at(x), j = at(y); return i === j ? 0 : i - j; });
+  hOrder = mine.map((t) => t.id);
+  const shown = narrow.matches ? mine.slice(0, 5) : mine, held = document.activeElement && document.activeElement.closest('#hTasks li');
+  paint('hBoards', [b, T.boards.map((x) => [x, T.list.filter((t) => t.b === x && !t.done).length])], () => T.boards.map((name) => {
+    const n = T.list.filter((t) => t.b === name && !t.done).length, tb = el('button', 'board', n ? name + ' ' + n : name);
+    tb.setAttribute('aria-pressed', String(name === b)); tb.onclick = () => { setBoard(name); hTicked.clear(); hOrder = []; renderTasks(); }; return tb;
+  }));
+  $('hTaskNew').placeholder = '「' + b + '」に追加（Enter）';
+  paint('hTasks', shown.map((t) => [t.id, t.t, t.done]), () => shown.length ? shown.map((t) => {
+    const li = el('li', t.done ? 'done' : ''), cb = el('input'), tx = el('button', 'tx', t.t); li.dataset.id = t.id;
+    cb.type = 'checkbox'; cb.checked = !!t.done; cb.setAttribute('aria-label', '完了：' + t.t);
+    cb.onchange = () => { if (cb.checked) hTicked.add(t.id); change({ k: 'done', t: t.t, b: t.b, done: cb.checked }); };
+    tx.onclick = () => showTasks(true, t.b); li.append(cb, tx); return li;
+  }) : [el('li', 'muted', '未完了のタスクはありません。')]);
+  if (held && !held.isConnected) { const c = document.querySelector('#hTasks li[data-id="' + held.dataset.id + '"] input'); if (c) c.focus({ preventScroll: true }); }
+}
+
+// --- メモ ---
+function renderHomeMemos() {
+  if (!homeOpen()) return;
+  const list = files.filter((f) => !isDiary(f.name)).sort(SORTS['mtime-desc']).slice(0, narrow.matches ? 5 : 10).map((f) => [f.name, memoSub(f), fmtDate(f.mtime)]);
+  paint('hMemos', list, () => list.map(([name, sub, date]) => {
+    const li = el('li'), b = el('button'), s = el('span', 's'); s.append(el('span', '', sub || ' '), el('span', '', date));
+    b.append(el('span', 't', bare(name)), s); b.onclick = () => openFile(name); li.append(b); return li;
+  }));
+}
+if ($('home')) {
+  $('homeBtn').onclick = showHome;
+  $('hCalAll').onclick = () => leaveTo('calendar.html');
+  $('hTaskAll').onclick = () => showTasks(true);
+  $('hMemoAll').onclick = () => { if (narrow.matches) document.body.classList.add('menu'); else $('memoBtn').onclick(); }; // 狭い画面では、メモの一覧は左から出る
+  $('hNew').onclick = () => $('newBtn').onclick();
+  $('hTaskNew').onkeydown = (e) => {
+    if (e.key !== 'Enter' || composing(e)) return;
+    const v = e.target.value.replace(/\s+/g, ' ').trim(); if (!v) return;
+    e.target.value = ''; change({ k: 'add', t: v, b: curBoard() });
+  };
+  narrow.addEventListener('change', renderHome);
+}
 
 // ---------- アウトライナーと予定（別ページ。アウトライナーのデータはそのページがブラウザ内に保存） ----------
 // 移る前に、メモ・タスク・iPhone.md の書きかけを送っておく。履歴は積まない（戻るボタンで行き来がループしないように）

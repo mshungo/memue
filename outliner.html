@@ -25,8 +25,11 @@ body.ins #mode{color:#d97706}
 #views a,#views span{border:1px solid var(--line);background:var(--panel);color:var(--fg);padding:2px 10px;margin-left:-1px;border-radius:0}
 #views>:first-child{border-radius:4px 0 0 4px;margin-left:0}
 #views>:last-child{border-radius:0 4px 4px 0}
+#homeBtn b{font-weight:400}#homeBtn svg{display:none;vertical-align:-3px}
 #views span{border-color:var(--acc);color:var(--acc);font-weight:700;position:relative}
-@media(max-width:600px){#top{flex-wrap:wrap}#nav{flex-basis:100%;order:-1}#views{flex:1}#views>*{flex:1 1 auto;text-align:center}#nav #diary,#views a,#views span{padding:2px 6px;white-space:nowrap}}
+@media(max-width:850px){#top{flex-wrap:wrap}#nav{flex-basis:100%;order:-1}#views{flex:1}#views>*{flex:1 1 auto;text-align:center}#nav #diary,#views a,#views span{padding:2px 6px;white-space:nowrap}#homeBtn b{display:none}#homeBtn svg{display:inline}}
+@media(max-width:400px){#nav{gap:5px;font-size:12px}#nav #diary,#views a,#views span{padding:2px 3px}}
+@media(max-width:350px){#nav{gap:4px;font-size:11px}#nav #diary,#views a,#views span{padding:2px 1px}#homeBtn svg{width:14px}}
 #top button{cursor:pointer}
 #q{width:150px;color:var(--fg);outline:none}
 #q:focus{border-color:var(--acc)}
@@ -65,7 +68,7 @@ body.ins .row.cur{background:none}
 </head>
 <body>
 <div id="top">
-  <div id="nav"><a id="diary" href="index.html#diary" title="Memue で今日の日記を開いて書く">日記を書く</a><nav id="views" aria-label="表示の切り替え"><a href="index.html#memo" title="Memue の最新のメモを開く">メモ</a><a href="index.html#days" title="Memue の日記を開く">日記</a><a href="calendar.html" title="Memue の予定を開く">予定</a><a href="index.html#tasks" title="Memue のタスクに戻る">タスク</a><span aria-current="page">アウトライナー</span></nav></div>
+  <div id="nav"><a id="diary" href="index.html#diary" title="Memue で今日の日記を開いて書く">日記を書く</a><nav id="views" aria-label="表示の切り替え"><a id="homeBtn" href="index.html#home" title="Memue のホームを開く" aria-label="ホーム"><b>ホーム</b><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1.8 7.8 8 2.4l6.2 5.4M3.6 6.6v7h8.8v-7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a><a href="index.html#memo" title="Memue の最新のメモを開く">メモ</a><a href="index.html#days" title="Memue の日記を開く">日記</a><a href="calendar.html" title="Memue の予定を開く">予定</a><a href="index.html#tasks" title="Memue のタスクに戻る">タスク</a><span aria-current="page">アウトライナー</span></nav></div>
   <span id="mode">NORMAL</span>
   <span id="crumb"></span>
   <input id="q" placeholder="検索 ( / )" spellcheck="false">
