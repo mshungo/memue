@@ -1632,19 +1632,19 @@ function renderHomeMonth() { // 中央の上の、月のカレンダー。日を
   const C = MemueCal, now = nowTokyo(), today = now.slice(0, 10), [a, z] = monthSpan(), mon = C.str(a + 15).slice(0, 7), { all, off } = homeOcc(a, z), weeks = (z - a + 1) / 7;
   $('hMonHead').textContent = `${+mon.slice(0, 4)}年${+mon.slice(5)}月`;
   $('hMonth').style.setProperty('--w', weeks);
-  const room = Math.max(0, Math.floor((($('hMonth').clientHeight - 22) / weeks - 21) / 17)); // 1日の欄に入る件数。入りきらない分は数だけ出す
+  const room = Math.max(0, Math.floor((($('hMonth').clientHeight - 18) / weeks - 18) / 14)); // 1日の欄に入る行数。入りきらない件は数だけ出し、行が余れば題を折り返す
   const long = (o) => C.allDay(o) || (C.num(o.end) - C.num(o.start)) * 1440 + C.min(o.end) - C.min(o.start) >= 1440;
   const low = (o) => (long(o) ? (C.isDue(o.ev) ? 0 : 1) : C.num(o.start) === C.num(o.end) && C.min(o.end) - C.min(o.start) <= 20 ? 3 : 2); // 終日を先に、短い用件は後ろに
   const cells = [];
   for (let d = a; d <= z; d++) {
     const k = C.str(d), hol = off.get(k), list = onDay(all, d).sort((x, y) => low(x) - low(y) || C.cmp(x, y)), n = list.length <= room ? list.length : Math.max(0, room - 1);
-    cells.push({ k, hol: hol ? hol.t : '', red: C.wd(d) === 0 || !!(hol && hol.off), sat: C.wd(d) === 6, out: k.slice(0, 7) !== mon, now: k === today, more: list.length - n,
+    cells.push({ k, hol: hol ? hol.t : '', red: C.wd(d) === 0 || !!(hol && hol.off), sat: C.wd(d) === 6, out: k.slice(0, 7) !== mon, now: k === today, more: room ? list.length - n : 0, lines: list.length > room ? 1 : Math.max(1, Math.floor(room / (n || 1))),
       tip: list.map((o) => (C.allDay(o) || C.num(o.start) !== d ? '' : o.start.slice(11) + ' ') + (o.ev.title || '（無題）')).join('\n'),
       list: list.slice(0, n).map((o) => ({ t: o.ev.title || '（無題）', c: evColor(o), past: evPast(o, now), all: long(o) })) });
   }
   paint('hMonth', cells, () => [...[...'月火水木金土日'].map((w) => el('span', 'wd', w)), ...cells.map((x) => {
-    const b = el('button', 'hcell' + (x.out ? ' out' : '') + (x.now ? ' now' : '')), d = el('span', 'd' + (x.red ? ' red' : x.sat ? ' sat' : '')); d.append(el('b', '', +x.k.slice(8))); if (x.hol) d.append(' ' + x.hol);
-    b.append(d); b.title = x.tip; b.setAttribute('aria-label', `${+x.k.slice(5, 7)}月${+x.k.slice(8)}日 ${x.hol} ${x.tip}`.trim()); b.onclick = () => leaveTo('calendar.html#' + x.k);
+    const b = el('button', 'hcell' + (x.out ? ' out' : '') + (x.now ? ' now' : '') + (x.lines > 1 ? ' fold' : '')), d = el('span', 'd' + (x.red ? ' red' : x.sat ? ' sat' : '')); d.append(el('b', '', +x.k.slice(8))); if (x.hol) d.append(' ' + x.hol);
+    b.append(d); b.style.setProperty('--n', x.lines); b.title = x.tip; b.setAttribute('aria-label', `${+x.k.slice(5, 7)}月${+x.k.slice(8)}日 ${x.hol} ${x.tip}`.trim()); b.onclick = () => leaveTo('calendar.html#' + x.k);
     for (const o of x.list) { const s = el('span', 'hchip' + (o.all ? ' all' : '') + (o.past ? ' past' : ''), o.t); s.style.setProperty('--c', o.c); b.append(s); }
     if (x.more) b.append(el('span', 'more', '+' + x.more)); return b;
   })]);
@@ -1739,6 +1739,38 @@ function renderPosts() {
 }
 const seeDay = (day) => { showTasks(false); openDay(day); };
 
+// --- 欄の幅と高さ ---
+// 左・右の幅と、月のカレンダーの高さを百分率で持つ。動かしたものだけを端末に覚え、ほかは CSS の既定のまま。
+const HSIZE = 'memue.home.size';
+let hSize = {};
+try { const s = JSON.parse(lsGet(HSIZE) || '{}'); if (s.l >= 5 && s.r >= 5 && s.l + s.r <= 90) { hSize.l = s.l; hSize.r = s.r; } if (s.u >= 10 && s.u <= 95) hSize.u = s.u; } catch {}
+function sizeHome() {
+  const { l, r, u } = hSize, put = (k, v) => (v == null ? $('home').style.removeProperty(k) : $('home').style.setProperty(k, v + 'fr'));
+  put('--hl', l); put('--hr', r); put('--hc', l == null ? null : 100 - l - r); put('--hu', u); put('--hd', u == null ? null : 100 - u);
+  renderHomeMonth(); renderHomeMemos();
+}
+const edgeOf = (g) => (g === 'hGripL' ? $('hCalBox').getBoundingClientRect().right : g === 'hGripR' ? $('hRight').getBoundingClientRect().left : $('hMemoBox').getBoundingClientRect().top);
+function moveEdge(g, to) { // 境目を画面上の位置 to へ動かす。どの欄も読める幅を残す
+  const H = $('home').getBoundingClientRect(), fit = (v, a, z) => Math.max(a, Math.min(v, z));
+  if (g === 'hGripM') hSize.u = fit(to - H.top, 200, H.height - 90) / H.height * 100;
+  else {
+    let l = $('hCalBox').offsetWidth, r = $('hRight').offsetWidth;
+    if (g === 'hGripL') l = fit(to - H.left, 180, H.width - r - 300); else r = fit(H.right - to, 200, H.width - l - 300);
+    hSize.l = l / H.width * 100; hSize.r = r / H.width * 100;
+  }
+  sizeHome();
+}
+function bindGrip(b) {
+  const g = b.id, flat = g === 'hGripM', at = (e) => (flat ? e.clientY : e.clientX), keep = () => lsSet(HSIZE, Object.keys(hSize).length ? JSON.stringify(hSize) : null);
+  let gap = null, to = 0, raf = 0;
+  const step = () => { raf = 0; moveEdge(g, to); };
+  b.onpointerdown = (e) => { if (e.button) return; b.setPointerCapture(e.pointerId); gap = at(e) - edgeOf(g); to = null; b.classList.add('on'); };
+  b.onpointermove = (e) => { if (gap === null || (to === null && Math.abs(at(e) - gap - edgeOf(g)) < 2)) return; to = at(e) - gap; raf = raf || requestAnimationFrame(step); };
+  b.onpointerup = b.onpointercancel = () => { if (gap === null) return; gap = null; b.classList.remove('on'); if (raf) { cancelAnimationFrame(raf); step(); } if (to !== null) keep(); };
+  b.ondblclick = () => { if (flat) delete hSize.u; else { delete hSize.l; delete hSize.r; } sizeHome(); keep(); };
+  b.onkeydown = (e) => { const k = (flat ? { ArrowUp: -16, ArrowDown: 16 } : { ArrowLeft: -16, ArrowRight: 16 })[e.key]; if (!k) return; e.preventDefault(); moveEdge(g, edgeOf(g) + k); keep(); };
+}
+
 // --- メモ ---
 function renderHomeMemos() {
   if (!homeOpen()) return;
@@ -1783,6 +1815,7 @@ if ($('home')) {
     const v = e.target.value.replace(/\s+/g, ' ').trim(); if (!v) return;
     e.target.value = ''; change({ k: 'add', t: v, b: curBoard() });
   };
+  for (const g of ['hGripL', 'hGripR', 'hGripM']) bindGrip($(g)); sizeHome();
   narrow.addEventListener('change', () => { renderHome(); if (homeOpen()) loadHomeCal(); });
   let t = 0; addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => { renderHomeMonth(); renderHomeMemos(); }, 150); });
 }
