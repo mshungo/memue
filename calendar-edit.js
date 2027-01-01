@@ -88,6 +88,12 @@ window.calOpen = (o) => { // 予定を押した。マウスなら題をその場
 function begin(p) { // なぞった所に、新しい予定の入力欄を置く
   if (!finish()) return; cur = { o: null, p, title: '', color: '' }; $('evTitle').hidden = true; $('evBody').replaceChildren(el('p', '', when(p))); balloon(true); write(); seat();
 }
+function offer(p, r) { // 見るだけの画面でなぞったとき。理由を出し、押せばその場所から練習で書ける
+  if (!finish()) return; cur = { o: null, p, title: '', color: '', rect: r }; $('evTitle').hidden = true; const b = el('button', 'primary', '練習で書く');
+  b.onclick = () => { try { sessionStorage.setItem('memue.cal.begin', JSON.stringify(p)); } catch {} lsSet('memue.cal.practice', '1'); again(); };
+  $('evBody').replaceChildren(el('p', '', when(p)), el('p', 'muted', 'まだ本物の予定には書けない。練習用の写しに書く。'), b); balloon(false); seat();
+}
+window.calReady = () => { let p = null; try { p = JSON.parse(sessionStorage.getItem('memue.cal.begin')); sessionStorage.removeItem('memue.cal.begin'); } catch {} if (p && editable && !cur && mode() !== 'month') begin(p); };
 function write() {
   const k = cur, b = k.o && chipOf(k.o), box = el('div'), a = el('textarea'), H = HOUR(); if (k.o && !b) return;
   if (b) { box.className = b.className + ' ink'; box.classList.remove('past', 'fresh', 'lift', 'grip', 'open', 'pin', 'short'); box.style.cssText = b.style.cssText; }
@@ -130,9 +136,9 @@ function spot(x, y) { // 画面の位置 → 日と分。見出しと終日の�
 }
 const cellAt = (x, y) => { const c = document.elementsFromPoint(x, y).find((e) => e.classList.contains('cell')); return c ? C.num(c.dataset.day) : null; };
 function down(e) {
-  if (!editable || e.button || !e.isPrimary || drag || $('found').hidden === false) return;
+  if (e.button || !e.isPrimary || drag || $('found').hidden === false) return;
   if (shut === 'no' || e.target === $('grid') || e.target === $('month') || e.target.closest('.ink')) return; // 表そのものに当たるのは、送りの棒
-  const chip0 = e.target.closest('.ev'), o = chip0 && chip0.occ, touch0 = e.pointerType !== 'mouse'; if (o && !lone(o)) return;
+  const chip0 = e.target.closest('.ev'), o = chip0 && chip0.occ, touch0 = e.pointerType !== 'mouse'; if (chip0 && !(o && lone(o))) return;
   const month = !$('month').hidden; if (month && !o) return; if (!o && e.target.closest('.dh, .axis')) return;
   const s = month ? { day: cellAt(e.clientX, e.clientY) } : spot(e.clientX, e.clientY); if (!s || s.day == null) return;
   let kind = o ? 'move' : 'new';
@@ -192,14 +198,14 @@ async function up(e) {
   if (!drag || e.pointerId !== drag.id) return; const idle = !drag.on, g = document.querySelector('.ghost, .drop'), rect = g && g.getBoundingClientRect(), d = drop();
   if (idle) {
     if (d.o) { endedAt = Date.now(); if (cur && sameOcc(cur.o, d.o)) { if (!cur.el) { write(); seat(); } } else detail(d.o); return; }
-    if (!d.touch && !d.shut && !d.month) { const a = d.from.day * 1440 + Math.floor((d.from.min || 0) / 30) * 30; endedAt = Date.now(); begin(d.from.strip ? { start: C.str(d.from.day), end: C.str(d.from.day + 1) } : { start: at(a), end: at(a + 60) }); } return; // マウスは、空いた所を押すだけでも作れる
+    if (editable && !d.touch && !d.shut && !d.month) { const a = d.from.day * 1440 + Math.floor((d.from.min || 0) / 30) * 30; endedAt = Date.now(); begin(d.from.strip ? { start: C.str(d.from.day), end: C.str(d.from.day + 1) } : { start: at(a), end: at(a + 60) }); } return; // マウスは、空いた所を押すだけでも作れる
   }
-  if (!d.p) return; if (d.kind === 'new') return begin(d.p); lastRect = rect; if (!sameTime(d.p, d.o)) await put2(d.o, d.p);
+  if (!d.p) return; if (d.kind === 'new') return editable ? begin(d.p) : offer(d.p, rect); lastRect = rect; if (!sameTime(d.p, d.o)) await put2(d.o, d.p);
 }
 for (const b of [$('grid'), $('month')]) b.addEventListener('pointerdown', down);
 addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', (e) => { if (drag && e.pointerId === drag.id) drop(); });
 addEventListener('click', (e) => { if (Date.now() - endedAt < 250 && !e.target.closest('dialog, footer, header')) { e.stopPropagation(); e.preventDefault(); } }, true); // つかんだあとの「押した」は数えない
-if (editable) { document.addEventListener('touchend', (e) => { if (Date.now() - endedAt < 100 && e.cancelable && !e.target.closest('dialog, header, footer')) e.preventDefault(); }, { passive: false }); document.addEventListener('touchmove', (e) => { if (drag && drag.on && e.cancelable) e.preventDefault(); }, { passive: false }); for (const b of [$('grid'), $('month')]) b.addEventListener('contextmenu', (e) => { if (drag || Date.now() - endedAt < 800) e.preventDefault(); }); }
+{ document.addEventListener('touchend', (e) => { if (Date.now() - endedAt < 100 && e.cancelable && !e.target.closest('dialog, header, footer')) e.preventDefault(); }, { passive: false }); document.addEventListener('touchmove', (e) => { if (drag && drag.on && e.cancelable) e.preventDefault(); }, { passive: false }); for (const b of [$('grid'), $('month')]) b.addEventListener('contextmenu', (e) => { if (drag || Date.now() - endedAt < 800) e.preventDefault(); }); }
 
 // ---------- 一行で書く ----------
 const baseDay = () => { const t = nowTokyo().slice(0, 10), [a, z] = range(); return mode() === 'month' ? (t.slice(0, 7) === day.slice(0, 7) ? t : day.slice(0, 7) + '-01') : C.num(t) >= a && C.num(t) <= z ? t : C.str(a); };

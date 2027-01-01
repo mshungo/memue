@@ -98,7 +98,7 @@
 #pracBtn[aria-pressed="true"] { background: var(--late); border-color: var(--late); color: #fff; }
 .practice #foot { background: color-mix(in srgb, var(--late) 9%, var(--bg)); }
 #quick { flex: 0 1 380px; padding: 4px 10px; } #hint { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.editable #grid, .editable #month { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#grid, #month { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .editable .col { cursor: cell; }
 .editable .col .ev.grip::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 7px; cursor: ns-resize; }
 .ink, .col .ink { z-index: 4; cursor: text; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,.25); outline: 2px solid var(--c); outline-offset: -1px; } .ev.open { outline: 2px solid var(--c); outline-offset: -1px; }

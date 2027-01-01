@@ -334,7 +334,7 @@ $('newBtn').onclick = () => leave('#new');
   backend = await connect(); if (!backend) return;
   if (editable) queue = (await cache.get('files', KEY + 'queue')) || [];
   if (practice) backend.marked().then((on) => on && turn(true)).catch(() => {}); // 練習の途中で切り替わったら、本物に移る
-  await show(); await sync();
+  await show(); await sync(); if (window.calReady) calReady();
   setInterval(() => { if (!document.hidden) sync(); }, backend.refreshMs);
   let min = nowTokyo(); setInterval(() => { const t = nowTokyo(); if (t !== min && !document.hidden && !document.querySelector('dialog[open]') && !$('find').value) { min = t; render(); } }, 5000); // 「いま」の線
   document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); }); addEventListener('online', sync);
