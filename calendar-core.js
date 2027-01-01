@@ -65,5 +65,68 @@
     }
     close(); return list;
   }
-  g.MemueCal = { num, str, wd, min, stamp, allDay, lastDay, days, expand, cmp, parse, write, fileOf, lanes };
+  // ---------- 直す（どれも { before, after } の並びを返すだけ。before が無ければ新規、after が無ければ削除） ----------
+  const newId = () => 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const ORDER = ['id', 'title', 'start', 'end', 'color', 'place', 'note', 'alarm', 'guests', 'link', 'free', 'cal', 'of', 'at', 'rule', 'except'];
+  const tidy = (e) => { const o = {}; for (const k of [...ORDER, ...Object.keys(e).filter((k) => !ORDER.includes(k))]) { const v = e[k]; if (v == null || v === '' || v === false || (Array.isArray(v) && !v.length)) continue; o[k] = v; } o.title = o.title || ''; return o; };
+  const dom = (n) => new Date(n * DAY).getUTCDate();
+  const earlier = (ev, o) => expand(ev, ev.start.slice(0, 10), str(num(o.start) - 1)).length > 0;
+  // o は expand が返した1回分。p はその回の新しい中身（title, start, end, …）。p.rule は繰り返し方を変えたときだけ入れる（null でやめる）
+  // scope：'one' この回だけ / 'after' これ以降 / 'all' 全部
+  function edit(ev, o, scope, p) {
+    if (!ev.rule) return [{ before: ev, after: tidy({ ...ev, ...p }) }];
+    const d = num(p.start) - num(o.start), tail = p.start.slice(10), len = num(p.end) - num(p.start), slide = (s) => str(num(s) + d) + tail;
+    const turn = (r, first) => { if ('rule' in p) return p.rule; const x = { ...r }; if (x.days) x.days = x.days.map((w) => (((w + d) % 7) + 7) % 7).sort((a, b) => a - b); if (x.until) x.until = str(num(x.until) + d); if (x.nth && d) x.nth = x.nth < 0 && dom(num(first) + 7) < 8 ? -1 : Math.ceil(dom(num(first)) / 7); return x; };
+    const ex = ev.except || [];
+    if (scope === 'one') { const { rule, except, ...rest } = ev; return [{ before: ev, after: tidy({ ...ev, except: [...new Set([...ex, o.start])].sort() }) }, { before: null, after: tidy({ ...rest, ...p, rule: null, id: newId(), of: ev.id, at: o.start }) }]; }
+    if (scope === 'after' && earlier(ev, o)) return [
+      { before: ev, after: tidy({ ...ev, rule: { ...ev.rule, until: str(num(o.start) - 1) }, except: ex.filter((s) => s < o.start) }) },
+      { before: null, after: tidy({ ...ev, ...p, id: newId(), rule: turn(ev.rule, p.start), except: ex.filter((s) => s > o.start).map(slide), of: null, at: null }) }];
+    const start = slide(ev.start); return [{ before: ev, after: tidy({ ...ev, ...p, start, end: str(num(start) + len) + p.end.slice(10), rule: turn(ev.rule, start), except: ex.map(slide) }) }];
+  }
+  // kids は、この予定から外れて動いた回（of が ev.id のもの）。これ以降・全部を消すときに一緒に消す
+  function remove(ev, o, scope, kids) {
+    if (!ev.rule) return [{ before: ev, after: null }];
+    if (scope === 'one') return [{ before: ev, after: tidy({ ...ev, except: [...new Set([...(ev.except || []), o.start])].sort() }) }];
+    const gone = (kids || []).filter((k) => scope === 'all' || k.at >= o.start).map((k) => ({ before: k, after: null }));
+    return [{ before: ev, after: scope === 'after' && earlier(ev, o) ? tidy({ ...ev, rule: { ...ev.rule, until: str(num(o.start) - 1) }, except: (ev.except || []).filter((s) => s < o.start) }) : null }, ...gone];
+  }
+  const undo = (ch) => ch.map((c) => ({ before: c.after, after: c.before })).reverse();
+  // あるファイルの中身に、まだ送っていない直しを当てる。何度当てても同じ結果になる
+  const touches = (c, file) => (c.before && fileOf(c.before) === file) || (c.after && fileOf(c.after) === file);
+  function apply(evs, file, list) {
+    const mine = list.filter((c) => touches(c, file)); if (!mine.length) return evs;
+    const m = new Map(evs.map((e) => [e.id, e])); for (const c of mine) { const id = (c.after || c.before).id; if (c.after && fileOf(c.after) === file) m.set(id, c.after); else m.delete(id); }
+    return [...m.values()];
+  }
+  // ほかの端末が先に直していて、こちらの直しで消えてしまう中身
+  function lost(evs, file, list) {
+    const seen = new Map(), J = JSON.stringify; for (const c of list.filter((x) => touches(x, file))) { const id = (c.after || c.before).id; if (!seen.has(id)) seen.set(id, new Set()); for (const e of [c.before, c.after]) if (e) seen.get(id).add(J(e)); }
+    return evs.filter((e) => seen.has(e.id) && !seen.get(e.id).has(J(e)));
+  }
+
+  // ---------- 一行の入力（Calma の予定の欄と同じ書き方） ----------
+  const half = (s) => s.replace(/[！-～]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+  function quick(text, today, base) { // 例：「明日 10:30 面談」。日付が無ければ base の日、時刻が無ければ終日
+    let s = text.trim(), day = base; const t = num(today), ahead = (w) => t + ((w - wd(t) + 7) % 7 || 7);
+    let m = half(s).match(/^(今日|明日|明後日|あさって|来週|[月火水木金土日]曜日?|\d{1,2}\/\d{1,2})[ 　]+(?=\S)/);
+    if (m) {
+      const w = m[1]; let d;
+      if (w === '今日') d = t; else if (w === '明日') d = t + 1; else if (w === '明後日' || w === 'あさって') d = t + 2; else if (w === '来週') d = ahead(1);
+      else if (w.includes('/')) { const [a, b] = w.split('/').map(Number), y = +today.slice(0, 4), at = (yy) => { const n = Date.UTC(yy, a - 1, b) / DAY; return a >= 1 && new Date(n * DAY).getUTCMonth() === a - 1 && b >= 1 ? n : null; }; d = at(y); if (d == null || d < t) d = at(y + 1); } // 過ぎた日付は来年
+      else d = ahead('日月火水木金土'.indexOf(w[0]));
+      if (d != null) { day = str(d); s = s.slice(m[0].length).trim(); }
+    }
+    m = half(s).match(/^(\d{1,2})(?::(\d{2})|(時)(半|\d{1,2}分?)?)?(?:\s*[-~〜–]\s*(\d{1,2})(?::(\d{2})|時(半|\d{1,2}分?)?)?)?[ 　]+(?=\S)/);
+    const mo = (x) => (!x ? 0 : x === '半' ? 30 : parseInt(x, 10));
+    if (m && (m[2] || m[3] || m[5])) {
+      const h1 = +m[1], m1 = m[2] ? +m[2] : mo(m[4]), h2 = m[5] ? +m[5] : -1, m2 = m[6] ? +m[6] : mo(m[7]);
+      if (h1 <= 24 && m1 <= 59 && h2 <= 24 && m2 <= 59) {
+        const a = h1 * 60 + m1; let z = h2 < 0 ? a + 60 : h2 * 60 + m2; if (z <= a) z += 720; if (z <= a) z = a + 60; // 「10-1」は午後1時まで
+        return { title: s.slice(m[0].length).trim(), start: stamp(num(day), a), end: stamp(num(day), z) };
+      }
+    }
+    return { title: s, start: day, end: str(num(day) + 1) };
+  }
+  g.MemueCal = { num, str, wd, min, stamp, allDay, lastDay, days, expand, cmp, parse, write, fileOf, lanes, newId, tidy, edit, remove, undo, touches, apply, lost, quick };
 })(globalThis);

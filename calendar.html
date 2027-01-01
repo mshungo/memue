@@ -27,13 +27,29 @@
     <div id="grid" tabindex="-1"></div>
     <div id="month" hidden></div>
     <ul id="found" hidden></ul>
+    <footer id="foot"><button id="pracBtn" aria-pressed="false" title="写しの上で、動かす・作る・直す・消すを試す。本物の予定は変わらない">練習</button><div id="tools" hidden><button id="undoBtn" title="Ctrl+Z" disabled>元に戻す</button><button id="redoBtn" title="Ctrl+Y" disabled>やり直す</button><button id="resetBtn" title="練習用の写しを作り直す">写し直す</button></div><div id="quickBox" hidden><input id="quick" placeholder="明日 10:30 面談" aria-label="予定を一行で書く" autocomplete="off" spellcheck="false" enterkeyhint="done"><span id="hint"></span></div></footer>
     <div id="gate2" hidden><p id="gateText"></p><button id="gateBtn" class="primary"></button></div>
   </main>
 </div>
-<dialog id="evDlg" aria-labelledby="evTitle"><h2 id="evTitle"></h2><div id="evBody"></div><div class="dlg-foot"><span></span><button id="evClose">閉じる</button></div></dialog>
+<dialog id="evDlg" aria-labelledby="evTitle"><h2 id="evTitle"></h2><div id="evBody"></div><div class="dlg-foot"><button id="evDel" class="danger" hidden>削除</button><span></span><button id="evEdit" hidden>直す</button><button id="evClose">閉じる</button></div></dialog>
+<dialog id="edDlg" aria-label="予定を直す"><form id="edForm" method="dialog">
+  <input id="fTitle" aria-label="題" placeholder="題" autocomplete="off">
+  <div class="fr"><label class="ck"><input id="fAll" type="checkbox">終日</label></div>
+  <div class="fr"><input id="fD1" type="date" aria-label="始まりの日" required><input id="fT1" type="time" aria-label="始まりの時刻"><span>–</span><input id="fD2" type="date" aria-label="終わりの日" required><input id="fT2" type="time" aria-label="終わりの時刻"></div>
+  <div class="fr" id="fColors" role="radiogroup" aria-label="色"></div>
+  <input id="fPlace" aria-label="場所" placeholder="場所" autocomplete="off">
+  <div class="fr"><select id="fRule" aria-label="繰り返し"></select><span id="fDays"></span><label id="fUntilBox" class="ck">最後の日<input id="fUntil" type="date"></label></div>
+  <div class="fr" id="fAlarms"></div>
+  <textarea id="fNote" rows="4" aria-label="メモ" placeholder="メモ"></textarea>
+  <p id="fErr" class="err"></p>
+  <div class="dlg-foot"><span></span><button id="fCancel" type="button">やめる</button><button id="fSave" type="submit" class="primary">保存</button></div>
+</form></dialog>
+<dialog id="scDlg" aria-labelledby="scHead"><h2 id="scHead">繰り返しの予定</h2><div id="scBtns"></div></dialog>
+<div id="hold" hidden></div>
 <button id="newBtn" hidden></button>
 <script src="config.js"></script>
 <script src="calendar-core.js"></script>
 <script src="calendar.js"></script>
+<script src="calendar-edit.js"></script>
 </body>
 </html>

@@ -1,7 +1,8 @@
-// Memue の予定の画面（見るだけ）。Dropbox の 予定\ にある月ごとのファイルを、表示する月の分だけ読む。
+// Memue の予定の画面。Dropbox の 予定\ にある月ごとのファイルを、表示する月の分だけ読む。
+// 「練習」を押している間は 予定（練習）\ の写しを読み書きする（つかむ・書く操作は calendar-edit.js）。本物の 予定\ には書かない。
 // 前に読んだ内容を端末（IndexedDB の memue-cal）から先に出し、裏で版を確かめて、変わったファイルだけ読み直す。
 'use strict';
-const C = MemueCal, CFG = window.MEMUE_CONFIG || {}, ROOT = (CFG.root || '').replace(/\/+$/, ''), DIR = '予定', ALWAYS = ['通し.jsonl', '祝日.jsonl'];
+const C = MemueCal, CFG = window.MEMUE_CONFIG || {}, ROOT = (CFG.root || '').replace(/\/+$/, ''), practice = (() => { try { return localStorage.getItem('memue.cal.practice') === '1'; } catch { return false; } })(), REAL = '予定', COPY = '予定（練習）', DIR = practice ? COPY : REAL, KEY = practice ? '練習/' : '', ALWAYS = ['通し.jsonl', '祝日.jsonl'];
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -45,26 +46,41 @@ async function token(force) {
 async function dbx(url, headers, body, retry) {
   const r = await fetch(url, { method: 'POST', headers: Object.assign({ Authorization: 'Bearer ' + await token(retry) }, headers), body });
   if (r.status === 401 && !retry) return dbx(url, headers, body, true);
-  if (!r.ok) { const t = await r.text(); throw Object.assign(new Error(r.status === 429 ? 'アクセスが集中している' : /not_found/.test(t) ? '予定のフォルダがない' : 'Dropbox から読めない（' + r.status + '）'), { status: r.status }); }
+  if (!r.ok) { const t = await r.text(); throw Object.assign(new Error(r.status === 429 ? 'アクセスが集中している' : /not_found/.test(t) ? '予定のフォルダがない' : 'Dropbox とのやり取りに失敗（' + r.status + '）'), { status: r.status, missing: /not_found/.test(t), conflict: r.status === 409 && /conflict/.test(t) }); }
   return r;
 }
 const headerJson = (o) => JSON.stringify(o).replace(/[\u007f-\uffff]/g, (c) => '\\u' + ('000' + c.charCodeAt(0).toString(16)).slice(-4));
+const rpc = async (ep, arg) => (await dbx('https://api.dropboxapi.com/2/files/' + ep, { 'Content-Type': 'application/json' }, JSON.stringify(arg))).json();
+const isPart = (n) => /^(\d{4}-\d\d|通し|祝日)\.jsonl$/.test(n); // 控えなど、ほかのファイルは予定として読まない
 const dropboxBackend = {
   refreshMs: 60000,
   async list() {
-    const rpc = async (ep, arg) => (await dbx('https://api.dropboxapi.com/2/files/' + ep, { 'Content-Type': 'application/json' }, JSON.stringify(arg))).json();
     let r = await rpc('list_folder', { path: ROOT + '/' + DIR, limit: 2000 }); const all = r.entries;
     while (r.has_more) { r = await rpc('list_folder/continue', { cursor: r.cursor }); all.push(...r.entries); }
-    return new Map(all.filter((e) => e['.tag'] === 'file' && /\.jsonl$/.test(e.name)).map((e) => [e.name.normalize('NFC'), e.rev]));
+    return new Map(all.filter((e) => e['.tag'] === 'file' && isPart(e.name.normalize('NFC'))).map((e) => [e.name.normalize('NFC'), e.rev]));
   },
   async read(name) { return (await dbx('https://content.dropboxapi.com/2/files/download', { 'Dropbox-API-Arg': headerJson({ path: ROOT + '/' + DIR + '/' + name }) })).text(); },
+  async write(name, text, rev) { // rev の版から変わっていなければ書く。rev が無ければ新しいファイル
+    const r = await dbx('https://content.dropboxapi.com/2/files/upload', { 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': headerJson({ path: ROOT + '/' + DIR + '/' + name, mode: rev ? { '.tag': 'update', update: rev } : 'add', autorename: false, mute: true }) }, new TextEncoder().encode(text));
+    return (await r.json()).rev;
+  },
+  makeCopy: () => rpc('copy_v2', { from_path: ROOT + '/' + REAL, to_path: ROOT + '/' + COPY }),
+  dropCopy: () => rpc('delete_v2', { path: ROOT + '/' + COPY }).catch((e) => { if (!e.missing) throw e; }),
 };
 function localBackend(root) {
-  let d = null; const dir = async () => { try { return d || (d = await root.getDirectoryHandle(DIR)); } catch { throw new Error('予定のフォルダがない'); } };
+  let d = null; const dir = async () => { try { return d || (d = await root.getDirectoryHandle(DIR)); } catch { throw Object.assign(new Error('予定のフォルダがない'), { missing: true }); } };
+  const revOf = (f) => f.lastModified + '-' + f.size, save = async (dd, n, t) => { const h = await dd.getFileHandle(n, { create: true }), w = await h.createWritable(); await w.write(t); await w.close(); return revOf(await h.getFile()); };
   return {
     refreshMs: 10000,
-    async list() { const out = new Map(); for await (const [n, h] of (await dir()).entries()) if (h.kind === 'file' && /\.jsonl$/.test(n)) { const f = await h.getFile(); out.set(n.normalize('NFC'), f.lastModified + '-' + f.size); } return out; },
+    async list() { const out = new Map(); for await (const [n, h] of (await dir()).entries()) if (h.kind === 'file' && isPart(n.normalize('NFC'))) out.set(n.normalize('NFC'), revOf(await h.getFile())); return out; },
     async read(name) { return (await (await (await dir()).getFileHandle(name)).getFile()).text(); },
+    async write(name, text, rev) {
+      const dd = await dir(); let now = null; try { now = revOf(await (await dd.getFileHandle(name)).getFile()); } catch (e) { if (e.name !== 'NotFoundError') throw e; }
+      if (now !== (rev || null)) throw Object.assign(new Error('ほかで変わっている'), { conflict: true });
+      return save(dd, name, text);
+    },
+    async makeCopy() { const a = await root.getDirectoryHandle(REAL), b = await root.getDirectoryHandle(COPY, { create: true }); for await (const [n, h] of a.entries()) if (h.kind === 'file' && isPart(n.normalize('NFC'))) await save(b, n, await (await h.getFile()).text()); d = null; },
+    async dropCopy() { d = null; try { await root.removeEntry(COPY, { recursive: true }); } catch (e) { if (e.name !== 'NotFoundError') throw e; } },
   };
 }
 let backend = null;
@@ -87,27 +103,51 @@ async function load(name) { // 手元の控え → 版が違えば読み直す�
   if (busy.has(name)) return busy.get(name);
   const p = (async () => {
     let changed = false;
-    if (!mem.has(name)) { const c = await cache.get('files', name); if (c) { put(name, c.rev, c.text); changed = true; } }
+    if (!mem.has(name)) { const c = await cache.get('files', KEY + name); if (c) { put(name, c.rev, c.text); changed = true; } }
     if (!remote) return changed;
     const rev = remote.get(name), have = mem.get(name);
     if (!rev) { if (!have || have.evs.length) { mem.set(name, { rev: null, evs: [] }); return true; } return changed; } // 予定の無い月
     if (have && have.rev === rev) return changed;
-    const text = await backend.read(name); put(name, rev, text); cache.put('files', name, { rev, text }); return true;
+    const text = await backend.read(name); put(name, rev, text); cache.put('files', KEY + name, { rev, text }); return true;
   })();
   busy.set(name, p); try { return await p; } finally { busy.delete(name); }
 }
 async function pool(names, n) { const q = names.slice(); let any = false; await Promise.all(Array.from({ length: n }, async () => { while (q.length) any = (await load(q.shift())) || any; })); return any; }
 const monthOf = (d, k) => { const y = +d.slice(0, 4), m = +d.slice(5, 7) - 1 + k; return new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7); };
 function monthsIn(from, to) { const out = []; for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = monthOf(m, 1)) out.push(m + '.jsonl'); return out; }
+// ---------- 直しの送り出し ----------
+// 直しは queue にためて、すぐ画面に出す。送れたものから外す。電波が無いときは端末に残り、つながったときに送る
+let queue = [], flushing = null, flushT = 0; const shown = (n) => C.apply((mem.get(n) || { evs: [] }).evs, n, queue);
+const keepQueue = () => cache.put('files', KEY + 'queue', queue);
+function change(list) { queue.push(...list); keepQueue(); render(); clearTimeout(flushT); flushT = setTimeout(flush, 400); }
+function flush() {
+  if (flushing || !queue.length || !backend || !practice) return flushing;
+  return flushing = (async () => {
+    const part = queue.slice(), into = new Set(part.filter((c) => c.after).map((c) => C.fileOf(c.after))), from = part.filter((c) => c.before).map((c) => C.fileOf(c.before));
+    if (!remote) remote = await backend.list();
+    for (const f of new Set([...into, ...from])) for (let n = 0; ; n++) { // 入れる側を先に書く。途中で切れても予定は消えない
+      await load(f); const have = mem.get(f) || { rev: null, evs: [] }, text = C.write(C.apply(have.evs, f, part));
+      if (text === C.write(have.evs)) break;
+      try {
+        const over = C.lost(have.evs, f, part), rev = await backend.write(f, text, have.rev);
+        put(f, rev, text); remote.set(f, rev); cache.put('files', KEY + f, { rev, text });
+        if (over.length) await backend.write('控え ' + nowTokyo().replace(/[-:]/g, '').replace('T', '-') + '-' + C.newId() + '.jsonl', C.write(over), null); // ほかの端末で先に直してあった中身
+        break;
+      } catch (e) { if (!e.conflict || n > 3) throw e; remote = await backend.list(); }
+    }
+    queue = queue.slice(part.length); await keepQueue(); if (!queue.length) setStatus('');
+  })().catch((e) => { fail(e); if (!e.gate) setStatus('未送信 ' + queue.length + '（' + $('status').textContent + '）', true); }).finally(() => { flushing = null; render(); if (queue.length) { clearTimeout(flushT); flushT = setTimeout(flush, 15000); } });
+}
+
 function occ(from, to) { // 表示する期間の予定を1回ずつに開く
   const out = [];
-  for (const n of [...monthsIn(from, to), ...ALWAYS]) for (const ev of (mem.get(n) || { evs: [] }).evs) for (const o of C.expand(ev, from, to)) { o.hol = n === ALWAYS[1]; out.push(o); }
+  for (const n of [...monthsIn(from, to), ...ALWAYS]) for (const ev of shown(n)) for (const o of C.expand(ev, from, to)) { o.hol = n === ALWAYS[1]; out.push(o); }
   return out.sort(C.cmp);
 }
 
 // ---------- 表示 ----------
 let day = nowTokyo().slice(0, 10), view = lsGet('memue.cal.view') || '', scrolled = false, seq = 0;
-if (/^#\d{4}-\d\d-\d\d$/.test(location.hash)) day = location.hash.slice(1);
+if (/^#\d{4}-\d\d-\d\d$/.test(location.hash)) { day = location.hash.slice(1); history.replaceState(null, '', location.pathname); }
 const mode = () => (view === 'month' ? 'month' : narrow.matches ? (view === 'day' ? 'day' : 'three') : view === 'day' ? 'day' : 'week');
 function range() {
   const n = C.num(day), m = mode();
@@ -126,17 +166,21 @@ async function show() { // 手元にあるものをすぐ出し、足りなけ�
 function fail(e) { if (e.gate) gate('Dropbox との接続が切れた。', 'メモの画面で接続する', () => location.replace('index.html')); else setStatus(!navigator.onLine ? 'オフライン' : e instanceof TypeError ? 'つながらない' : e.message, navigator.onLine); }
 async function sync() { // 版を確かめ、変わったものだけ読み直す
   if (!backend) return;
-  try { remote = await backend.list(); } catch (e) { return fail(e); }
-  setStatus(''); await show();
+  try { remote = await backend.list(); } catch (e) {
+    if (!practice || !e.missing) return fail(e);
+    try { setStatus('写しを作っている…'); await backend.makeCopy(); remote = await backend.list(); } catch (e2) { return fail(e2); } // 練習の最初だけ
+  }
+  if (!queue.length) setStatus(''); await show(); flush();
 }
 const head = (d) => { const w = C.wd(d); return { w, s: C.str(d) }; };
 const isDue = (e) => /^\s*[【[（(]?\s*(〆切|〆|締切|締め切り|しめきり)/.test(e.title);
 function chip(o, cls) {
   const b = el('button', 'ev ' + (cls || ''), o.ev.title || '（無題）'); b.style.setProperty('--c', colorOf(o.ev)); b.title = o.ev.title;
   if (o.end <= nowTokyo().slice(0, o.end.length)) b.classList.add('past');
-  b.onclick = (e) => { e.stopPropagation(); detail(o); }; return b;
+  b.occ = o; b.onclick = (e) => { e.stopPropagation(); detail(o); }; if (window.calChip) calChip(b, o); return b;
 }
 function render() {
+  if (window.calHold) calHold();
   const m = mode(), [a, z] = range();
   $('gate2').hidden = true; const q = $('find').value.trim();
   $('grid').hidden = m === 'month' || !!q; $('month').hidden = m !== 'month' || !!q; $('found').hidden = !q;
@@ -144,6 +188,7 @@ function render() {
   const A = C.str(a), Z = C.str(z), y = (s) => +s.slice(0, 4) + '年', mo = (s) => +s.slice(5, 7) + '月';
   $('name').textContent = m === 'month' || narrow.matches ? y(day) + mo(day) : y(A) + mo(A) + (A.slice(0, 7) === Z.slice(0, 7) ? '' : '–' + (A.slice(0, 4) === Z.slice(0, 4) ? '' : y(Z)) + mo(Z));
   const list = occ(A, Z); if (m === 'month') drawMonth(list, a); else drawGrid(list, a, z - a + 1);
+  if (window.calPainted) calPainted();
 }
 const long = (o) => o.start.length === 10 || (C.num(o.end) - C.num(o.start)) * 1440 + C.min(o.end) - C.min(o.start) >= 1440; // 終日と、24時間以上のもの
 const offDays = (list) => new Set(list.filter((o) => o.ev.off).map((o) => o.start));
@@ -157,7 +202,7 @@ function drawGrid(list, a, n) {
   for (let i = 0; i < n; i++) {
     const { w, s } = head(a + i), b = el('button', 'dh' + (w === 0 || off.has(s) ? ' off' : w === 6 ? ' sat' : '') + (s === today ? ' now' : ''));
     b.append(el('b', '', +s.slice(8)), WD[w]); b.onclick = () => go(s, mode() === 'day' ? (narrow.matches ? 'three' : 'week') : 'day'); heads.append(b);
-    const c = el('div', 'col' + (s === today ? ' now' : '')); cols.push(c); body.append(c);
+    b.dataset.day = s; const c = el('div', 'col' + (s === today ? ' now' : '')); c.dataset.day = s; cols.push(c); body.append(c);
   }
   // 終日の段：祝日、何日も続くもの、〆、ほかの順。空いている行へ上から詰める
   const rank = (o) => (o.hol ? 0 : C.lastDay(o) > C.num(o.start) ? 1 : isDue(o.ev) ? 2 : 3), rows = [];
@@ -194,7 +239,7 @@ function drawMonth(list, a) {
     const { w, s } = head(a + i), c = el('div', 'cell' + (s.slice(0, 7) !== day.slice(0, 7) ? ' out' : '') + (s === today ? ' now' : '')), d = el('div', 'd' + (w === 0 || off.has(s) ? ' off' : w === 6 ? ' sat' : ''));
     const hol = list.find((o) => o.ev.off && o.start === s); d.append(el('b', '', +s.slice(8))); if (hol) d.append(' ' + hol.ev.title);
     c.append(d); c.tabIndex = 0; c.setAttribute('role', 'button'); c.setAttribute('aria-label', +s.slice(5, 7) + '月' + +s.slice(8) + '日'); c.onclick = () => go(s, narrow.matches ? 'day' : 'week'); c.onkeydown = (e) => { if (e.key === 'Enter' && e.target === c) c.onclick(); };
-    cells.push([c, list.filter((o) => !o.hol && C.num(o.start) <= a + i && C.lastDay(o) >= a + i)]); out.push(c);
+    c.dataset.day = s; cells.push([c, list.filter((o) => !o.hol && C.num(o.start) <= a + i && C.lastDay(o) >= a + i)]); out.push(c);
   }
   box.replaceChildren(...out); if (box.hidden) return;
   // 終日を先に、20分以下の用件は後ろに。入りきらない分は数だけ出す
@@ -232,7 +277,7 @@ function detail(o) {
   if (e.place) out.push(linked(e.place)); if (e.rule) out.push(el('p', 'muted', ruleText(e.rule)));
   if (e.alarm) out.push(el('p', 'muted', '通知：' + alarmText(o))); if (e.guests) out.push(el('p', 'muted', '相手：' + e.guests.join('、'))); if (e.link) out.push(linked(e.link));
   if (e.cal) out.push(el('p', 'muted', 'カレンダー：' + e.cal)); if (e.note) { const n = linked(e.note); n.classList.add('note'); out.push(n); }
-  $('evBody').replaceChildren(...out); $('evDlg').showModal();
+  $('evBody').replaceChildren(...out); if (window.calDetail) calDetail(o); $('evDlg').showModal();
 }
 $('evClose').onclick = () => $('evDlg').close();
 $('evDlg').onclick = (e) => { if (e.target === $('evDlg')) $('evDlg').close(); };
@@ -243,7 +288,7 @@ async function search() {
   const q = $('find').value.trim().toLowerCase(); if (!q) return render();
   const draw = () => {
     if ($('find').value.trim().toLowerCase() !== q) return; const today = nowTokyo().slice(0, 10), hits = [];
-    for (const [n, f] of mem) if (n !== ALWAYS[1]) for (const ev of f.evs) if ([ev.title, ev.place, ev.note, ...(ev.guests || [])].some((s) => s && s.toLowerCase().includes(q))) {
+    for (const n of new Set([...mem.keys(), ...queue.filter((c) => c.after).map((c) => C.fileOf(c.after))])) if (n !== ALWAYS[1]) for (const ev of shown(n)) if ([ev.title, ev.place, ev.note, ...(ev.guests || [])].some((s) => s && s.toLowerCase().includes(q))) {
       const o = (ev.rule && (C.expand(ev, today, C.str(C.num(today) + 400))[0] || C.expand(ev, ev.start.slice(0, 10), today).pop())) || { ev, start: ev.start, end: ev.end }; hits.push(o); // 繰り返しは、次の回（終わっていれば最後の回）
     }
     hits.sort((x, y) => -C.cmp(x, y));
@@ -261,14 +306,14 @@ $('prev').onclick = () => step(-1); $('next').onclick = () => step(1); $('today'
 for (const b of $('spans').children) b.onclick = () => go(day, b.dataset.v);
 document.addEventListener('keydown', (e) => {
   if (e.target === $('find')) { if (e.key === 'Escape') { $('find').value = ''; $('find').blur(); render(); } return; }
-  if (e.ctrlKey || e.altKey || e.metaKey || $('evDlg').open) return;
+  if (e.ctrlKey || e.altKey || e.metaKey || document.querySelector('dialog[open]') || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
   const f = { ArrowLeft: () => step(-1), ArrowRight: () => step(1), t: $('today').onclick, d: () => go(day, 'day'), w: () => go(day, narrow.matches ? 'three' : 'week'), m: () => go(day, 'month'), '/': () => $('find').focus() }[e.key];
   if (f) { e.preventDefault(); f(); }
 });
 let tx = 0, ty = 0, touch = false; // 横に払うと前後へ
 for (const box of [$('grid'), $('month')]) {
   box.addEventListener('touchstart', (e) => { touch = e.touches.length === 1; tx = e.touches[0].clientX; ty = e.touches[0].clientY; }, { passive: true });
-  box.addEventListener('touchend', (e) => { const dx = e.changedTouches[0].clientX - tx, dy = e.changedTouches[0].clientY - ty; if (touch && Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) step(dx < 0 ? 1 : -1); touch = false; }, { passive: true });
+  box.addEventListener('touchend', (e) => { const dx = e.changedTouches[0].clientX - tx, dy = e.changedTouches[0].clientY - ty; if (touch && !(window.calBusy && calBusy()) && Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) step(dx < 0 ? 1 : -1); touch = false; }, { passive: true });
 }
 for (const a of document.querySelectorAll('#nav a')) a.addEventListener('click', (e) => { e.preventDefault(); if (!a.hasAttribute('aria-current')) location.replace(a.href); }); // 履歴を積まない
 addEventListener('hashchange', () => { if (/^#\d{4}-\d\d-\d\d$/.test(location.hash)) go(location.hash.slice(1)); });
@@ -283,9 +328,10 @@ $('newBtn').onclick = () => leave('#new');
 
 (async () => {
   backend = await connect(); if (!backend) return;
+  if (practice) queue = (await cache.get('files', KEY + 'queue')) || [];
   await show(); await sync();
   setInterval(() => { if (!document.hidden) sync(); }, backend.refreshMs);
-  let min = nowTokyo(); setInterval(() => { const t = nowTokyo(); if (t !== min && !document.hidden && !$('evDlg').open && !$('find').value) { min = t; render(); } }, 5000); // 「いま」の線
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+  let min = nowTokyo(); setInterval(() => { const t = nowTokyo(); if (t !== min && !document.hidden && !document.querySelector('dialog[open]') && !$('find').value) { min = t; render(); } }, 5000); // 「いま」の線
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); }); addEventListener('online', sync);
 })().catch(fail);
 if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});
