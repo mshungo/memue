@@ -361,9 +361,10 @@ async function startApp() {
   if (wantNew) $('newBtn').click(); // 予定の画面でウィジェットの＋メモが押された
   if (wantDays && diaryUI) openDays();
   if (cached) { renderList(); if (h && files.some((f) => f.name === h)) openFile(h); else setStatus('更新を確認中…'); }
+  sendPosts(); addEventListener('online', sendPosts); // 前に送れなかったひと言
   const first = loadFiles().then(() => { if (!cur) setStatus(''); if (!cached && h && files.some((f) => f.name === h)) openFile(h); else if (h && !cur && !tasksOpen() && !inDiary()) showHome(); });
   if (!cached) await first; else first.catch(async (e) => { if (backend.exists && !(await backend.exists())) folderLost(); else setStatus(navigator.onLine ? e.message : 'オフラインです', true); });
-  const again = () => { if (document.hidden) return; loadFiles().catch(() => {}); if (homeOpen()) loadHomeCal(); };
+  const again = () => { if (document.hidden) return; loadFiles().catch(() => {}); if (homeOpen()) loadHomeCal(); sendPosts(); };
   setInterval(again, backend.refreshMs); document.addEventListener('visibilitychange', again);
   if (wantMemo) openLatest();
   if (wantDays && inDiary() && !cur && !narrow.matches) first.then(openDays, () => {}); // 手元に一覧が無かったとき
@@ -442,7 +443,7 @@ function renderList() {
   ul.scrollTop = top;
   if (inDiary()) n = files.filter((f) => isDiary(f.name)).length;
   $('count').textContent = n + ' 件 · ' + backend.label + (indexing ? '（読み込み中…）' : '');
-  renderTagSel(); renderDiary(); renderHomeMemos();
+  renderTagSel(); renderDiary(); renderHomeMemos(); renderPosts();
 }
 $('q').oninput = renderList;
 $('sort').onchange = () => { sortKey = $('sort').value; lsSet('memue.sort', sortKey); $('list').scrollTop = 0; renderList(); };
@@ -1531,7 +1532,7 @@ if ($('tagSel')) $('tagSel').onchange = () => {
 
 // ---------- ホーム（body.home のときだけ、予定・タスク・メモを一画面に出す。開いたとき最初に出る） ----------
 // どの欄も、端末に残っている控えを先に出し、裏で新しいものを取りに行く。中身が同じなら描き直さない。
-// PC は左に予定、中央の上に月のカレンダー、その下にメモ、右にタスク。スマホは縦に1列で、月のカレンダーは出さない。
+// PC は左に予定、中央の上に月のカレンダー、その下にメモのタイル、右にひと言とタスク。スマホは縦に1列で、月のカレンダーとひと言は出さない。
 // 予定は見るだけ。読むのは出している期間にかかる月と、通し・祝日のファイルだけで、控えは予定の画面と同じ場所（memue-cal）に置く。
 const CAL_DIR = '予定', CAL_ALWAYS = ['通し.jsonl', '祝日.jsonl'];
 const homeOpen = () => document.body.classList.contains('home');
@@ -1564,7 +1565,7 @@ function homeOff() {
   if (cur) { history.replaceState(null, '', '#' + encodeURIComponent(cur.name)); document.title = bare(cur.name) + ' — Memue'; }
   pressViews();
 }
-function renderHome() { renderHomeCal(); renderHomeMonth(); renderHomeTasks(); renderHomeMemos(); }
+function renderHome() { renderHomeCal(); renderHomeMonth(); renderPosts(); renderHomeTasks(); renderHomeMemos(); }
 function paint(id, data, nodes) { // 中身が変わったときだけ入れ替える
   const sig = JSON.stringify(data); if (hSig[id] === sig) return;
   hSig[id] = sig; $(id).replaceChildren(...nodes());
@@ -1675,19 +1676,105 @@ function renderHomeTasks() {
   if (held && !held.isConnected) { const c = document.querySelector('#hTasks li[data-id="' + held.dataset.id + '"] input'); if (c) c.focus({ preventScroll: true }); }
 }
 
+// --- ひと言 ---
+// 書いたものは、今日の日記に「- 時刻 ひと言」の行として足す。まず端末（localStorage）に入れ、書き込めたら外すので、電波が無くても消えない。
+const POSTS = 'memue.posts', PDRAFT = 'memue.posts.draft';
+const readPosts = () => { try { return JSON.parse(lsGet(POSTS) || '[]'); } catch { return []; } };
+const postLine = (p) => '- ' + p.time + ' ' + p.text.split('\n').join('\n  ');
+let postJob = null, postErr = '';
+function addPost(v) {
+  const text = v.split('\n').map((l) => l.trim()).filter(Boolean).join('\n'); if (!text) return false;
+  const d = new Date(), all = readPosts(); all.push({ id: newId(), day: keyOf(d), time: pad2(d.getHours()) + ':' + pad2(d.getMinutes()), text });
+  try { localStorage.setItem(POSTS, JSON.stringify(all)); } catch { setStatus('端末に保存できません', true); return false; }
+  renderPosts(); sendPosts(); return true;
+}
+function sendPosts() {
+  if (postJob || !diaryUI || !readPosts().length) return postJob;
+  const run = async () => {
+    for (let p; (p = readPosts()[0]);) {
+      const again = p.tried; if (!again) lsSet(POSTS, JSON.stringify(readPosts().map((x) => (x.id === p.id ? { ...x, tried: true } : x)))); // 書けたのに返事が届かなかったときに、二重に書かない
+      if (!(await writePost(p, again))) throw new Error('保存できていない');
+      lsSet(POSTS, JSON.stringify(readPosts().filter((x) => x.id !== p.id)));
+    }
+  };
+  return postJob = (navigator.locks ? navigator.locks.request('memue-posts', run) : run()) // 二つの窓で同時に送らない
+    .then(() => { postErr = ''; }, (e) => { postErr = !navigator.onLine && backend.kind !== 'local' ? 'オフライン' : e instanceof TypeError ? 'つながらない' : e.message; })
+    .finally(() => { postJob = null; renderPosts(); });
+}
+async function writePost(p, again) {
+  const name = p.day + '.md', line = postLine(p), put = (text) => (again && ('\n' + text + '\n').includes('\n' + line + '\n') ? text : addLine(text, line, tpl).text + '\n');
+  if (cur && cur.name === name && cur.dirty) { // その日の日記を書きかけなら、編集欄に足して一緒に保存する
+    const t = put(editor.get()); if (t !== editor.get()) { editor.swap(t); cur.dirty = true; }
+    return save();
+  }
+  for (let n = 0; ; n++) {
+    let d = null; try { d = await backend.download(name); } catch (e) { if (!notFound(e)) throw e; }
+    const fmt = d || { bom: false, crlf: false }, text = put(d ? d.text : newDay(dateOf(name), tpl));
+    try {
+      const m = await backend.upload(name, text, d ? { update: d.rev } : 'add', fmt), f = files.find((x) => x.name === name);
+      if (f) { f.rev = m.rev; f.mtime = m.mtime; } else files.push({ name, rev: m.rev, mtime: m.mtime });
+      setText(name, { rev: m.rev, text, bom: fmt.bom, crlf: fmt.crlf }); saveFilesCache();
+      if (cur && cur.name === name && !cur.dirty) await reloadOpen({ name, rev: m.rev }); // 開いたままの日記にも出す
+      renderList(); return true;
+    } catch (e) { if (!isConflict(e) || n > 3) throw e; } // ほかの端末が先に書いた：読み直して足す
+  }
+}
+function postsOf(text) { // 日記の「- 時刻 …」の行。字下げした続きの行も含む
+  const out = []; let on = false;
+  for (const l of text.split('\n')) {
+    const m = /^[-*+]\s+(\d\d:\d\d)\s+(\S.*)$/.exec(l);
+    if (m) { out.push([m[1], m[2]]); on = true; } else if (on && /^\s{2,}\S/.test(l)) out[out.length - 1][1] += '\n' + l.trim(); else on = false;
+  }
+  return out.map(([h, t]) => [h, t.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\*\*/g, '').trim()]).filter((x) => x[1]);
+}
+function renderPosts() {
+  if (!homeOpen() || narrow.matches || !diaryUI) return;
+  const today = keyOf(new Date()), wait = readPosts(), rows = wait.slice().reverse().map((p) => [p.day, p.time, p.text, postErr ? '未送信' : '']);
+  const busy = new Set(wait.map((p) => p.day + p.time + p.text));
+  for (const n of dayNames().slice(0, 7)) { const t = texts.get(n); if (t) for (const [h, x] of postsOf(t.text).reverse()) if (!busy.has(bare(n) + h + x)) rows.push([bare(n), h, x, '']); }
+  paint('hPosts', [today, rows.slice(0, 20), postErr], () => rows.slice(0, 20).map(([day, h, x, bad]) => {
+    const li = el('li'), b = el('button'); b.append(el('time', '', day === today ? h : `${+day.slice(5, 7)}/${+day.slice(8)} ${h}`), el('span', '', x)); if (bad) { const s = el('small', '', bad); s.title = postErr; b.append(s); }
+    b.onclick = () => seeDay(day); li.append(b); return li;
+  }));
+}
+const seeDay = (day) => { showTasks(false); openDay(day); };
+
 // --- メモ ---
 function renderHomeMemos() {
   if (!homeOpen()) return;
-  const list = files.filter((f) => !isDiary(f.name)).sort(SORTS['mtime-desc']).slice(0, narrow.matches ? 5 : 10).map((f) => [f.name, memoSub(f), fmtDate(f.mtime)]);
-  paint('hMemos', list, () => list.map(([name, sub, date]) => {
-    const li = el('li'), b = el('button'), s = el('span', 's'); s.append(el('span', '', sub || ' '), el('span', '', date));
-    b.append(el('span', 't', bare(name)), s); b.onclick = () => openFile(name); li.append(b); return li;
-  }));
+  const all = files.filter((f) => !isDiary(f.name)).sort(SORTS['mtime-desc']);
+  if (narrow.matches) {
+    const list = all.slice(0, 5).map((f) => [f.name, memoSub(f), fmtDate(f.mtime)]);
+    return paint('hMemos', list, () => list.map(([name, sub, date]) => {
+      const b = el('button', 'row'), s = el('span', 's'); s.append(el('span', '', sub || ' '), el('span', '', date));
+      b.append(el('span', 't', bare(name)), s); b.onclick = () => openFile(name); return b;
+    }));
+  }
+  const cols = Math.max(1, Math.floor($('hMemos').clientWidth / 200)), list = all.slice(0, 20).map((f) => [f.name, ...cardOf(f), tagsOf(f.name), fmtDate(f.mtime)]);
+  paint('hMemos', [cols, list], () => Array.from({ length: cols }, () => el('div', 'col')));
+  const box = [...$('hMemos').children]; if (!box.length || box.some((c) => c.firstChild)) return; // 中身が同じ
+  for (const [name, title, body, tags, date] of list) { // 新しいものから順に、いちばん短い列へ置いていく
+    const b = el('button', 'card'), s = el('span', 's'); b.append(el('span', 't', title)); if (body) b.append(el('span', 'b', body));
+    for (const t of tags) s.append(el('span', 'tg', t)); s.append(el('span', 'dt', date)); b.append(s);
+    b.title = bare(name); b.onclick = () => openFile(name); box.reduce((p, c) => (c.offsetHeight < p.offsetHeight ? c : p)).append(b);
+  }
+}
+function cardOf(f) { // タイルに出す題と本文。名前の先頭の日時は省き、題と同じ最初の行は本文に繰り返さない
+  const name = bare(f.name).replace(/^\d{8}-\d{6}\s*/, ''), t = texts.get(f.name); if (!t) return [name || ' ', ''];
+  const lines = t.text.slice(0, 1500).replace(/^---\n[\s\S]*?\n---\n/, '').split('\n').map((l) => l.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*/g, '')
+    .replace(/^#{1,6}\s+/, '').replace(/^(\s*)[-*+] \[ \] ?/, '$1☐ ').replace(/^(\s*)[-*+] \[[xX]\] ?/, '$1☑ ').replace(/^(\s*)[-*+]\s+/, '$1・').trimEnd()).filter((l) => l.trim());
+  const top = (lines[0] || '').trim(), same = !name || (top && (top.startsWith(name) || name.startsWith(top)));
+  return [(same ? top : name) || name || '（空）', lines.slice(same ? 1 : 0, 12).join('\n').slice(0, 300)];
 }
 if ($('home')) {
   $('homeBtn').onclick = showHome;
   $('hCalAll').onclick = () => leaveTo('calendar.html');
   $('hPrev').onclick = () => moveMonth(-1); $('hNext').onclick = () => moveMonth(1); $('hNow').onclick = () => moveMonth(0);
+  const post = $('hPost'); post.value = lsGet(PDRAFT) || '';
+  const sendIt = () => { if (addPost(post.value)) { post.value = ''; lsSet(PDRAFT, null); } post.focus(); };
+  post.oninput = () => lsSet(PDRAFT, post.value || null);
+  post.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !composing(e)) { e.preventDefault(); sendIt(); } };
+  $('hPostBtn').onclick = sendIt; $('hPostAll').onclick = () => seeDay(keyOf(new Date()));
   $('hTaskAll').onclick = () => showTasks(true);
   $('hMemoAll').onclick = () => { if (narrow.matches) document.body.classList.add('menu'); else $('memoBtn').onclick(); }; // 狭い画面では、メモの一覧は左から出る
   $('hNew').onclick = () => $('newBtn').onclick();
@@ -1697,7 +1784,7 @@ if ($('home')) {
     e.target.value = ''; change({ k: 'add', t: v, b: curBoard() });
   };
   narrow.addEventListener('change', () => { renderHome(); if (homeOpen()) loadHomeCal(); });
-  let t = 0; addEventListener('resize', () => { clearTimeout(t); t = setTimeout(renderHomeMonth, 150); });
+  let t = 0; addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => { renderHomeMonth(); renderHomeMemos(); }, 150); });
 }
 
 // ---------- アウトライナーと予定（別ページ。アウトライナーのデータはそのページがブラウザ内に保存） ----------

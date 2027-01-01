@@ -183,14 +183,15 @@ body.tasks #dayHead, body.tasks #dayTools, body.tasks main #diary, body.tasks #d
 #doneHead button { font-size: 13px; color: var(--muted); }
 .tasks-note { margin-top: 28px; }
 
-/* ホーム（body.home のときだけ。PC は左に予定、中央の上に月のカレンダー、その下にメモ、右にタスク。スマホは縦に1列） */
+/* ホーム（body.home のときだけ。PC は左に予定、中央の上に月のカレンダー、その下にメモのタイル、右にひと言とタスク。スマホは縦に1列） */
 #home, #homeHead { display: none; }
 body.home #homeHead { display: block; flex: 1; min-width: 0; font-weight: 600; padding: 6px 4px; border: 1px solid transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-body.home #home { display: grid; grid-template: "cal mon task" minmax(0, 5fr) "cal memo task" minmax(0, 3fr) / minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr); flex: 1; min-height: 0; }
+body.home #home { display: grid; grid-template: "cal mon task" minmax(0, 5fr) "cal memo task" minmax(0, 3fr) / minmax(0, 0.85fr) minmax(0, 2fr) minmax(0, 1fr); flex: 1; min-height: 0; }
 body.home :is(#title, #tasksHead, #daysHead, #dayHead, #modeBtn, #delBtn, #tagRow, #dayTools, #panes, #empty, main #diary) { display: none !important; }
 #home section { min-height: 0; overflow-y: auto; padding: 0 16px 24px; border-left: 1px solid var(--line); }
-#home section:first-child { border-left: 0; grid-area: cal; }
-#hTaskBox { grid-area: task; } #home #hMemoBox { grid-area: memo; border-top: 1px solid var(--line); }
+#home #hCalBox { border-left: 0; grid-area: cal; }
+#hRight { grid-area: task; display: flex; flex-direction: column; min-height: 0; } #hTaskBox { flex: 1; } #home #hPostBox { flex: none; overflow: hidden; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+#home #hMemoBox { grid-area: memo; border-top: 1px solid var(--line); }
 #home #hMonBox { grid-area: mon; display: flex; flex-direction: column; overflow: hidden; padding-bottom: 10px; }
 #hMove { display: flex; } #hMove button { border-radius: 0; margin-left: -1px; } #hMove button:first-child { border-radius: 6px 0 0 6px; } #hMove button:last-child { border-radius: 0 6px 6px 0; }
 #hMonth { flex: 1; min-height: 0; display: grid; grid-template: 21px repeat(var(--w, 5), minmax(0, 1fr)) / repeat(7, minmax(0, 1fr)); border-left: 1px solid var(--line); }
@@ -218,23 +219,42 @@ body.home :is(#title, #tasksHead, #daysHead, #dayHead, #modeBtn, #delBtn, #tagRo
 #hCal p { margin: 3px 4px; }
 #hBoards { margin-bottom: 8px; } #hBoards button { font-size: 13px; padding: 3px 9px; }
 #hTaskNew { width: 100%; padding: 7px 10px; }
-#hTasks, #hMemos { list-style: none; margin: 6px 0 0; padding: 0; }
+/* ひと言。一覧の高さを決めておき、増えても下のタスクが動かないようにする */
+#hPostRow { display: flex; gap: 6px; align-items: stretch; }
+#hPost { flex: 1; min-width: 0; resize: none; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; line-height: 1.5; }
+#hPosts { list-style: none; margin: 6px 0 0; padding: 0; height: 124px; overflow-y: auto; }
+#hPosts button { display: flex; gap: 8px; width: 100%; text-align: left; white-space: pre-line; border: 0; padding: 4px; font-size: 14px; line-height: 1.5; }
+#hPosts time { flex: none; font-size: 12px; line-height: 21px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#hPosts span { flex: 1; min-width: 0; overflow-wrap: anywhere; } #hPosts small { flex: none; color: var(--danger); }
+#hTasks { list-style: none; margin: 6px 0 0; padding: 0; }
 #hTasks li { display: flex; align-items: flex-start; gap: 6px; border-bottom: 1px solid var(--line); }
 #hTasks li.muted { border: 0; padding: 8px 4px; }
 #hTasks input { width: 17px; height: 17px; margin: 11px 4px 0; flex: none; accent-color: var(--accent); cursor: pointer; }
 #hTasks .tx { flex: 1; min-width: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; border: 0; padding: 7px 6px; }
 #hTasks .done .tx { text-decoration: line-through; color: var(--muted); }
-#hMemos { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); column-gap: 12px; } #hMemos li { min-width: 0; }
-#hMemos button { display: block; width: 100%; text-align: left; border: 0; padding: 7px 8px; }
-#hMemos .t { display: block; overflow: hidden; text-overflow: ellipsis; }
-#hMemos .s { display: flex; gap: 8px; color: var(--muted); font-size: 12px; }
-#hMemos .s span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#hMemos { display: flex; align-items: flex-start; gap: 10px; }
+#hMemos .col { flex: 1; min-width: 0; }
+.card { display: block; width: 100%; text-align: left; white-space: normal; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+.card .t, .card .b { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.card .t { -webkit-line-clamp: 2; font-weight: 600; line-height: 1.45; }
+.card .b { -webkit-line-clamp: 7; white-space: pre-line; font-size: 13px; line-height: 1.55; margin-top: 4px; }
+.card .s { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; font-size: 11.5px; color: var(--muted); }
+.card .tg { background: var(--sel); color: var(--text); border-radius: 4px; padding: 0 6px; } .card .dt { margin-left: auto; }
+#hMemos .row { display: block; width: 100%; text-align: left; border: 0; padding: 7px 8px; }
+#hMemos .row .t { display: block; overflow: hidden; text-overflow: ellipsis; }
+#hMemos .row .s { display: flex; gap: 8px; color: var(--muted); font-size: 12px; }
+#hMemos .row .s span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @media (min-width: 761px) { body.home #side { display: none; } }
 @media (prefers-color-scheme: dark) { #home { color-scheme: dark; } }
+@media (min-width: 761px) and (max-width: 1100px) { /* 横が狭いときは、時刻を題の上に置く */
+  body.home #home { grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr) minmax(0, 1fr); }
+  .hev { flex-wrap: wrap; gap: 0; } .hev time { width: 100%; line-height: 1.4; } .hev > span { flex-basis: 100%; }
+  #hPost { padding: 6px; font-size: 13px; } #hPostBtn { padding: 4px 7px; }
+}
 @media (max-width: 760px) {
   body.home #home { display: block; overflow-y: auto; padding-bottom: 40px; }
   #home section { overflow: visible; padding: 0 12px 14px; border-left: 0; border-top: 1px solid var(--line); }
-  #home section:first-child { border-top: 0; } #home #hMonBox { display: none; }
+  #home #hCalBox { border-top: 0; } #home :is(#hMonBox, #hPostBox) { display: none; } #hRight, #hMemos { display: block; }
   .hhead { position: static; } .hhead button { padding: 5px 10px; }
   #hTaskNew { font-size: 16px; }
 }
