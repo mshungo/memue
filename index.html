@@ -57,6 +57,7 @@
     <div class="side-foot">
       <div class="foot-row"><span id="count" class="muted"></span></div>
       <div class="foot-row"><button id="switchBtn" title="Dropbox / このPCのフォルダ を切り替える">保存先を切替</button><button id="logoutBtn">接続を解除</button></div>
+      <div class="foot-row"><button id="updBtn" title="新しい版があるか確かめる">更新</button></div>
       <div class="foot-row" id="phoneRow" hidden><button id="phoneBtn"></button></div>
     </div>
   </aside>
@@ -103,6 +104,7 @@
       <div id="hGripL" class="grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="幅を変える" title="ドラッグで幅を変える（ダブルクリックで元に戻す）"></div>
       <div id="hGripR" class="grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="幅を変える" title="ドラッグで幅を変える（ダブルクリックで元に戻す）"></div>
       <div id="hGripM" class="grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="高さを変える" title="ドラッグで高さを変える（ダブルクリックで元に戻す）"></div>
+      <button id="hUpd" class="primary" title="アプリを新しい版に入れ替える" hidden></button>
     </div>
     <section id="tasks">
       <nav id="boards" aria-label="ボード"></nav>
@@ -137,5 +139,6 @@
 <script src="config.js"></script>
 <script src="calendar-core.js"></script>
 <script src="app.js"></script>
+<script src="update.js"></script>
 </body>
 </html>

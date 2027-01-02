@@ -360,7 +360,9 @@ async function startApp() {
   if (wantDiary) openDiary(); // 一覧を待たずに開く
   if (wantNew) $('newBtn').click(); // 予定の画面でウィジェットの＋メモが押された
   if (wantDays && diaryUI) openDays();
-  if (cached) { renderList(); if (h && files.some((f) => f.name === h)) openFile(h); else setStatus('更新を確認中…'); }
+  let opened = null;
+  if (cached) { renderList(); if (h && files.some((f) => f.name === h)) opened = openFile(h); else setStatus('更新を確認中…'); }
+  Promise.resolve(opened).then(() => setTimeout(putBack, 50));
   sendPosts(); addEventListener('online', sendPosts); // 前に送れなかったひと言
   const first = loadFiles().then(() => { if (!cur) setStatus(''); if (!cached && h && files.some((f) => f.name === h)) openFile(h); else if (h && !cur && !tasksOpen() && !inDiary()) showHome(); });
   if (!cached) await first; else first.catch(async (e) => { if (backend.exists && !(await backend.exists())) folderLost(); else setStatus(navigator.onLine ? e.message : 'オフラインです', true); });
@@ -368,6 +370,23 @@ async function startApp() {
   setInterval(again, backend.refreshMs); document.addEventListener('visibilitychange', again);
   if (wantMemo) openLatest();
   if (wantDays && inDiary() && !cur && !narrow.matches) first.then(openDays, () => {}); // 手元に一覧が無かったとき
+}
+
+// ---------- 更新（update.js）で開き直すとき、見ていた場所に戻す ----------
+const BACK = 'memue.back', SCROLLS = ['ed', 'pv', 'home', 'tasks', 'diary', 'list'];
+window.memueBusy = () => !!(saving || photoJob || postJob || pushing || tSaving || gSaving || ops.length || gOps.length || edComposing
+  || (cur && !cur.phone && (cur.dirty || !cur.rev || $('title').value !== bare(cur.name)))); // まだファイルになっていない新しいメモも、書きかけとみなす
+window.memueFlush = async () => { if (!(await flush())) return false; if (ops.length) await saveTasks(); if (gOps.length) await saveTags(); return true; };
+window.memueKeep = () => {
+  const name = cur && !cur.phone && !homeOpen() && !tasksOpen() ? cur.name : null;
+  try { sessionStorage.setItem(BACK, JSON.stringify({ name, a: $('ed').selectionStart, b: $('ed').selectionEnd, top: SCROLLS.map((i) => ($(i) ? $(i).scrollTop : 0)) })); } catch {}
+  return tasksOpen() ? '#tasks' : homeOpen() || phone ? '' : name ? '#' + encodeURIComponent(name) : inDiary() ? '#days' : '';
+};
+function putBack() {
+  let s = null; try { s = JSON.parse(sessionStorage.getItem(BACK)); sessionStorage.removeItem(BACK); } catch {}
+  if (!s) return;
+  if (s.name && cur && cur.name === s.name) $('ed').setSelectionRange(s.a, s.b);
+  SCROLLS.forEach((i, n) => { if ($(i) && s.top[n]) $(i).scrollTop = s.top[n]; });
 }
 
 // ---------- 一覧・検索 ----------
@@ -1834,5 +1853,4 @@ $('outlinerBtn').onclick = () => leaveTo('outliner.html');
 if ($('recBtn')) $('recBtn').onclick = () => leaveTo('record.html');
 if ($('calBtn')) $('calBtn').onclick = () => leaveTo('calendar.html'); // 古い index.html がキャッシュから出た場合は無い
 
-if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});
 boot().catch((e) => { setStatus(e.message, true); if ($('app').hidden) { $('gate').hidden = false; $('gateErr').textContent = e.message; } });

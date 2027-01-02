@@ -970,7 +970,9 @@ fileInit();
 // Memue へ戻るときは保存してから。履歴は積まない（戻るボタンで行き来がループしないように）
 if(lsGet('memue.phone')?lsGet('memue.phone')==='1':/iP(hone|od|ad)/.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1))$('diary').hidden=true; // iPhone 表示では iPhone.md だけに書く
 for(const a of document.querySelectorAll('#nav a'))a.addEventListener('click',e=>{e.preventDefault();save();location.replace(a.href)});
+window.memueBusy=()=>dirtyF||(!!fh&&fperm==='granted'); // 更新（update.js）。書き出し先のファイルがあるときは、開き直すと許可をもらい直すことになるので、次に開いたときに替わる
 })();
 </script>
+<script src="update.js"></script>
 </body>
 </html>

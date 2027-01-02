@@ -337,6 +337,7 @@ dialog h2 { margin: 0; font-size: 18px; } dialog h3 { font-size: 13px; color: va
 @media (max-width: 460px) { #nav { gap: 6px; } #nav button { font-size: 13px; padding: 6px 4px; } }
 @media (max-width: 440px) { #nav { gap: 5px; } #nav button { font-size: 12px; padding: 7px 3px; } }
 @media (max-width: 385px) { #nav { gap: 4px; } #nav button { font-size: 11px; padding: 7px 1px; } #homeBtn svg { width: 14px; } }
+#hUpd { position: fixed; z-index: 6; right: 12px; bottom: 12px; padding: 9px 16px; box-shadow: 0 2px 8px #0004; } /* アプリの本体の新しい版。ほかの欄を動かさないように重ねる */
 /* iPhone 表示（iPhone.md だけを書く）。見出しは1行に固定し、保存の表示が変わっても編集欄が動かないようにする */
 #backBtn { display: none; }
 body.phone #title { flex: 1 1 0; min-width: 0; }

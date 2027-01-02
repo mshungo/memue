@@ -109,6 +109,7 @@ const months = () => [...new Set([day, now()].flatMap((d) => [monthOf(d, -1), mo
 const want = () => [[R.DIR, R.ACTS], ...months().map((n) => [R.DIR, n]), [PLAN, monthOf(day, 0) + '.jsonl'], [PLAN, ALWAYS]];
 const conf = () => { try { const c = JSON.parse(textOf(R.DIR + '/' + R.ACTS) || 'null'); if (c && c.acts && c.projects) return c; } catch {} return R.DEFAULTS; };
 let queue = [], flushing = null, flushT = 0, day = now().slice(0, 10), undone = null;
+if (/^#\d{4}-\d\d-\d\d$/.test(location.hash)) { day = location.hash.slice(1); history.replaceState(null, '', location.pathname); }
 const shown = (n) => R.apply(lines(R.DIR + '/' + n), n, queue);
 const recs = () => months().flatMap(shown);
 const keepQueue = () => cache.put('files', 'queue', queue);
@@ -259,4 +260,5 @@ window.showTasks = (on) => { if (on) leave('#tasks'); }; window.openFile = (name
   let min = now().slice(0, 16); setInterval(() => { if (document.hidden) return; tick(); const t = now().slice(0, 16); if (t !== min) { min = t; render(); } }, 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); }); addEventListener('online', sync);
 })().catch(fail);
-if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});
+// 更新（update.js）：書きかけ・送りかけと、開き直す日
+window.memueBusy = () => !!(queue.length || flushing || cur); window.memueKeep = () => '#' + day;

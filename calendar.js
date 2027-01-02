@@ -339,4 +339,5 @@ $('newBtn').onclick = () => leave('#new'); window.openDiary = () => leave('#diar
   let min = nowTokyo(); setInterval(() => { const t = nowTokyo(); if (t !== min && !document.hidden && !document.querySelector('dialog[open]') && !$('find').value) { min = t; render(); } }, 5000); // 「いま」の線
   document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); }); addEventListener('online', sync);
 })().catch(fail);
-if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});
+// 更新（update.js）：書きかけ・送りかけと、開き直す日
+window.memueBusy = () => !!(queue.length || flushing || (typeof cur !== 'undefined' && cur)); window.memueKeep = () => '#' + day;
